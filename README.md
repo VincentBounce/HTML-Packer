@@ -14,9 +14,9 @@ Only open saved pages you trust. Their scripts run when opened.
 
 ## URL examples
 
-Click a game title to visit the original page. The other links fill in **URL** and wait for you to click **Fetch**.
+Click a game title to visit the original page. The links in each row fill in **URL** and wait for you to click **Fetch**.
 
-| Original page | GitHub Pages | Local edition |
+| Original page | [HTML Packer on GitHub Pages](https://vincentbounce.github.io/HTML-Packer/) | [HTML Packer local edition](http://localhost:8361/) |
 |---|---|---|
 | [Sky Raiders — Metal Storm HD](https://sky-raiders-metal-storm-hd.vercel.app/) | [Try online](https://vincentbounce.github.io/HTML-Packer/#url=https://sky-raiders-metal-storm-hd.vercel.app/) | [Try locally](http://localhost:8361/#url=https://sky-raiders-metal-storm-hd.vercel.app/) |
 | [Blind Crest](https://blind-crest.zavrenn.workers.dev/) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://blind-crest.zavrenn.workers.dev/) |
