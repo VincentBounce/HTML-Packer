@@ -1,44 +1,68 @@
 # HTML Packer
 
-Turns an HTML page, or a whole folder, into one file as small as possible: a `.html` file and a `data:` URI.
+Save a web page as an editable HTML file, or pack an HTML project into a single file you can share.
 
-**[Open HTML Packer](https://vincentbounce.github.io/HTML-Packer/)**: one page, nothing to install. It also runs from a double-click: save `index.html` and open it (the libraries load from jsDelivr, so it needs internet).
+**[Open HTML Packer](https://vincentbounce.github.io/HTML-Packer/)** · **[Open the local edition](http://localhost:8361/)** · [Local setup](#local-setup)
 
-## Import a URL
+## Fetch a page
 
-Enter a public page URL and click **Fetch**. Review or edit **Input**, then use **Save HTML** for an uncompressed copy or **Compact** for a packed copy. Only open saved pages you trust. Their scripts run when opened.
+1. Paste a public address into **URL** and click **Fetch**. The page appears in **Input**. You can edit it before saving.
+2. Click **Save HTML** to download the current contents of **Input** without compression.
+3. For a smaller copy, click **Compact**, check **Preview**, then click **Download** under **Final HTML**.
 
-On GitHub Pages and from a double-click, the browser can read pages that allow cross-origin access. This mode copies the HTML alone. External resources still require a network connection and relative links may break.
+Only open saved pages you trust. Their scripts run when opened.
 
-The [local edition](http://localhost:8361/) also captures startup resources with an isolated Chrome for Testing. To install on another machine with Node.js 22 or later, run `npm ci`, `npx playwright-core install chromium`, then `node tools/server.mjs`. Set `CHROME_FOR_TESTING` to choose a specific Chrome for Testing executable.
+## URL examples
 
-The local server accepts public HTTP and HTTPS pages on standard ports over IPv4. It captures GET requests up to network idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. Resources loaded after interaction, authenticated content, live APIs and server logic may still require the original site. A captured page is not guaranteed to run offline.
+Click a game title to visit the original page. The other links fill in **URL** and wait for you to click **Fetch**.
 
-## What it does
+| Original page | GitHub Pages | Local edition |
+|---|---|---|
+| [Sky Raiders — Metal Storm HD](https://sky-raiders-metal-storm-hd.vercel.app/) | [Try online](https://vincentbounce.github.io/HTML-Packer/#url=https://sky-raiders-metal-storm-hd.vercel.app/) | [Try locally](http://localhost:8361/#url=https://sky-raiders-metal-storm-hd.vercel.app/) |
+| [Blind Crest](https://blind-crest.zavrenn.workers.dev/) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://blind-crest.zavrenn.workers.dev/) |
+| [Ride or Die](https://tesana.com/game/ride-or-die/play) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://tesana.com/game/ride-or-die/play) |
+| [Squeak Peak](https://opengame.io/@voxvienne/squeak-peak) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://opengame.io/@voxvienne/squeak-peak) |
 
-1. **Inline** (when a folder or several files are given): `<script src>` and stylesheets go inside the page, images, audio, video and icons become `data:` URIs, and every other file is served to `fetch()` from inside the page (in deflate mode as raw bytes in a deflate stream of their own, not as base64). A page that only runs from a local server (because it fetches its data files) then runs with a double-click from `file://`.
-2. **Minify** with [html-minifier-terser](https://github.com/terser/html-minifier-terser): whitespace, comments, attribute quotes, boolean attributes; CSS with [csso](https://github.com/css/csso) (html-minifier's own clean-css breaks `:nth-child(1 of S)`); JS with Terser (compress + mangle, never property mangling). **Aggressive** keeps global names shared by scripts and event handlers. It adds `passes: 3`, `unsafe`, and the removal of default attributes (`type=text`…), which breaks CSS or JS that selects on them (`input[type=text]`).
-3. **Obfuscate** (optional) runs [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator) locally on minified inline scripts before packing. It preserves global names and properties and skips HTML event attributes. It can increase file size and startup time.
-4. **Pack**, and keep the smallest of:
-   - **minified only** (best on tiny pages, where any loader costs more than it saves);
-   - **deflate** (default): `CompressionStream("deflate-raw")` + base64, inflated by a one-line loader:
-     ```html
-     <script>(async()=>document.write(await new Response((await fetch("data:;base64,…")).body.pipeThrough(new DecompressionStream("deflate-raw"))).text()))()</script>
-     ```
-   - **[Roadroller](https://github.com/lifthrasiir/roadroller)** (optional, slower, runs in a Web Worker).
+**Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game.
 
-Outputs: the final HTML (copy, download), the `data:` URI (copy; only `%`, `#` and line breaks are percent-encoded) and its QR code when it fits (up to 2,953 bytes; PNG download); a note gives every limit, one line each, with how much is too many or how much is to spare: the QR code's, then each browser's address bar: Chrome, Edge and Brave keep 512,000 characters of a paste (a link or a navigation goes up to 2 MiB), Firefox and Waterfox take 32 MiB (512 MiB since Firefox 136), Safari 2,048 MiB ([MDN](https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Schemes/data#length_limitations)), the sizes in bytes with their ratio, and a preview in a sandboxed iframe.
+The table reflects the sites’ cross-origin headers when checked. A successful **Fetch** does not guarantee offline play. A page may embed a game in a separate frame, load more files after a click or depend on a live server.
 
-## Input
+## Local setup
 
-- Paste HTML into the input box, or
-- drop an `.html` file, several files, or a folder on it, or use **Open files…** / **Open folder…**.
+**GitHub Pages** needs no installation. You can also download `index.html` and double-click it. Both versions load libraries from jsDelivr and need internet access. **Fetch** reads only the HTML, and the source site must allow cross-origin requests (CORS). Relative links may break when you save the page.
 
-Opening, dropping or pasting starts packing automatically. After editing HTML or changing options or file selections, click **Compact** to apply the changes. It stays disabled while packing or when the result is up to date.
+**The local edition** uses an isolated Chrome for Testing to load the page and collect startup resources. From the repository folder with Node.js 22 or later, run the following commands.
 
-With several files, the page is the shallowest `.html` (`index.html` first). The files it links to (scripts, stylesheets, images) always go inside. Every other file is listed with a box, one per file in the page's folder and one per subfolder: ticked, it is served to `fetch()` from inside the page. The page's folder starts ticked, except licence, readme, changelog and Markdown files; subfolders start unticked (tools, older versions, other pages). A file is read only when it goes in, and hidden folders (`.git`…) are not even walked: a whole project folder such as [Tessera](https://github.com/VincentBounce/Tessera) packs in a few seconds into its page alone (3.1 MB → 613 KB).
+```bash
+npm ci
+npx playwright-core install chromium
+node tools/server.mjs
+```
 
-## Examples
+Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Testing installation, set `CHROME_FOR_TESTING` to its executable path.
+
+The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the network goes idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It uses a fresh browser session without your sign-in cookies.
+
+## Pack a file or folder
+
+Paste HTML into **Input**, drop files or a folder there, or use **Open files…** or **Open folder…**. These actions start packing automatically. After you edit **Input**, change an option or select different files, click **Compact** to apply the changes. The button stays disabled while packing or while the result is up to date.
+
+For folders, HTML Packer chooses the shallowest HTML page, preferring `index.html` at the same depth. It inlines linked scripts, stylesheets and media. Use the checkboxes to include extra files that the page requests through `fetch()`. Files beside the page are selected by default except documentation. Subfolders start unchecked and hidden folders are skipped.
+
+## Packing options
+
+HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/html-minifier-terser), CSS with [csso](https://github.com/css/csso) and JavaScript with Terser. It compares the result with each selected packing method and keeps the smallest HTML file.
+
+| Option | Effect |
+|---|---|
+| **Deflate** | Compresses the page with `deflate-raw` and adds a small loader that inflates it on opening. Enabled by default. |
+| **Roadroller** | Tries [Roadroller](https://github.com/lifthrasiir/roadroller) in a Web Worker. This can take several seconds. |
+| **Aggressive** | Runs three Terser passes with unsafe optimizations and removes default attributes. Shared global names are preserved. Check selectors such as `input[type=text]` and test the result. |
+| **Obfuscate** | Runs [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator) on minified inline scripts before packing. It preserves globals and property names and skips event attributes. It may increase file size and startup time. |
+
+**Final HTML** contains the winning file. You can also copy its `data:` URI or use **Download QR** when the URI fits in a QR code (up to 2,953 bytes). The notes below the URI show how much room remains for each browser.
+
+## File examples
 
 | Example | Raw | Kept | Final HTML |
 |---|---:|---|---:|
@@ -49,11 +73,10 @@ With several files, the page is the shallowest `.html` (`index.html` first). The
 
 [Q1K3](https://github.com/phoboslab/q1k3) is Dominic Szablewski's Quake demake for js13kGames 2021 (MIT, see [its license](examples/q1k3/LICENSE.md)). Its page fetches its maps (`l`) and models (`m`), so it needs a server; [q1k3-packed.html](examples/q1k3-packed.html) is the same game in one file that runs from `file://`. It is about the size of the three files together: the game is already Roadroller-packed, and a page has to carry its compressed bytes as base64 (+33 %), where js13kGames measures a binary ZIP (13.3 KB).
 
-## Limits
+## Packing limits
 
-- Only `fetch()` is served from the page, not `XMLHttpRequest`.
-- `url()` references inside CSS are not inlined.
-- The deflate loader never calls `document.close()`, so the packed page gets no `load` event: a script waiting for `window.onload` will not start.
+- For folder imports, extra files are served through `fetch()` only. CSS `url()` references are left as written. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
+- The **Deflate** loader leaves the document open. Scripts that wait for `window.onload` may never start.
 
 ## Tests
 
@@ -63,7 +86,7 @@ With several files, the page is the shallowest `.html` (`index.html` first). The
 node tests/roundtrip.mjs
 ```
 
-Each example is packed by the tool itself (minified, deflate, Roadroller, the UI's pick and its `data:` URI); every result must render the same normalized DOM and the same pixels as the original.
+Each of the three single-file examples is packed by the tool itself (minified, deflate, Roadroller, the UI's pick and its `data:` URI); every result must render the same normalized DOM and the same pixels as the original.
 
 ```bash
 node tests/q1k3.cjs
