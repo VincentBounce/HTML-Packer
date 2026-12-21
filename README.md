@@ -7,8 +7,9 @@ Turns an HTML page, or a whole folder, into one file as small as possible: a `.h
 ## What it does
 
 1. **Inline** (when a folder or several files are given): `<script src>` and stylesheets go inside the page, images, audio, video and icons become `data:` URIs, and every other file is served to `fetch()` from inside the page (in deflate mode as raw bytes in a deflate stream of their own, not as base64). A page that only runs from a local server (because it fetches its data files) then runs with a double-click from `file://`.
-2. **Minify** with [html-minifier-terser](https://github.com/terser/html-minifier-terser): whitespace, comments, attribute quotes, boolean attributes; CSS with [csso](https://github.com/css/csso) (html-minifier's own clean-css breaks `:nth-child(1 of S)`); JS with Terser (compress + mangle, never property mangling). **Aggressive** adds top-level mangling, `passes: 3`, `unsafe`, and the removal of default attributes (`type=text`…), which breaks CSS or JS that selects on them (`input[type=text]`).
-3. **Pack**, and keep the smallest of:
+2. **Minify** with [html-minifier-terser](https://github.com/terser/html-minifier-terser): whitespace, comments, attribute quotes, boolean attributes; CSS with [csso](https://github.com/css/csso) (html-minifier's own clean-css breaks `:nth-child(1 of S)`); JS with Terser (compress + mangle, never property mangling). **Aggressive** keeps global names shared by scripts and event handlers. It adds `passes: 3`, `unsafe`, and the removal of default attributes (`type=text`…), which breaks CSS or JS that selects on them (`input[type=text]`).
+3. **Obfuscate** (optional) runs [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator) locally on minified inline scripts before packing. It preserves global names and properties and skips HTML event attributes. It can increase file size and startup time.
+4. **Pack**, and keep the smallest of:
    - **minified only** (best on tiny pages, where any loader costs more than it saves);
    - **deflate** (default): `CompressionStream("deflate-raw")` + base64, inflated by a one-line loader:
      ```html

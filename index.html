@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HTML Packer</title>
 <!-- html-minifier-terser browser bundle (UMD, global HTMLMinifier; terser and clean-css included) -->
-<script src="https://cdn.jsdelivr.net/npm/html-minifier-terser@7.2.0/dist/htmlminifier.umd.bundle.min.js"></script>
+<script id="minifier" src="https://cdn.jsdelivr.net/npm/html-minifier-terser@7.2.0/dist/htmlminifier.umd.bundle.min.js"></script>
 <!-- csso (classic script, global csso): the CSS minifier; clean-css, bundled with html-minifier, breaks :nth-child(1 of S) -->
 <script src="https://cdn.jsdelivr.net/npm/csso@5.0.5/dist/csso.js"></script>
 <!-- qrcode-generator (classic script, global qrcode) -->
@@ -51,7 +51,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.4.9</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.5.0</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -71,7 +71,8 @@
       <div class="row">
         <label title="CompressionStream deflate-raw + base64, inflated when the page opens"><input type="checkbox" id="optDeflate" checked> Deflate</label>
         <label title="Roadroller packer (slow: several seconds, in a worker)"><input type="checkbox" id="optRoad"> Roadroller</label>
-        <label title="Terser: toplevel mangle, passes:3, unsafe; and removal of default attributes (type=text…). May break code sharing global names across scripts or with onclick attributes, and CSS or JS selecting on those attributes"><input type="checkbox" id="optAggr"> Aggressive</label>
+        <label title="Run three Terser passes with unsafe optimizations and remove default attributes such as type=text. May change behavior or break selectors"><input type="checkbox" id="optAggr"> Aggressive</label>
+        <label title="Make inline JavaScript harder to read while keeping global names. Can increase file size and loading time"><input type="checkbox" id="optObfuscate"> Obfuscate</label>
         <button id="run" class="primary" style="margin-left:auto">Compact</button>
       </div>
       <div class="row"><span id="status" class="note"></span><progress id="prog" max="1" value="0" hidden></progress></div>
@@ -114,7 +115,7 @@ const bytes = s => new TextEncoder().encode(s).length;
 let fileName = 'page.html';
 let assets = new Map(); // files beside the page: path relative to the page's folder → { file, on: served to fetch(), bytes once read }
 let runId = 0;        // each run gets an id; results of a stale run are dropped
-let worker = null;    // the Roadroller worker of the current run
+let worker = null;    // the worker of the current run
 
 /* ---- Inline the page's files -------------------------------------------- */
 
@@ -212,13 +213,8 @@ function minifyCSS(text, type) {
   } catch { return text; }
 }
 
-// html-minifier-terser options. "Aggressive" adds what can break a page: Terser's toplevel mangle, passes:3 and
-// unsafe (never property mangling), and removeRedundantAttributes, which drops type=text and the like that CSS
-// or JS may select on (input[type=text]: Tessera's number field lost its style)
+// Each script is minified separately. Other scripts and event handlers can use its globals.
 function minifyOptions(aggressive) {
-  const terser = aggressive
-    ? { compress: { passes: 3, unsafe: true }, mangle: { toplevel: true } }
-    : { compress: true, mangle: true };
   return {
     collapseWhitespace: true,
     removeComments: true,
@@ -231,7 +227,7 @@ function minifyOptions(aggressive) {
     sortAttributes: true,
     sortClassName: true,
     minifyCSS,
-    minifyJS: terser,
+    minifyJS: { compress: aggressive ? { passes: 3, unsafe: true } : true, mangle: true },
   };
 }
 
@@ -267,9 +263,33 @@ async function packDeflateFiles(html, served) {
     'document.write(await(await i("' + await deflate64(new Blob([page])) + '")).text())})()</' + 'script>';
 }
 
+// Let the HTML parser select executable scripts, skipping data blocks and event attributes.
+// Each script needs its own helper names because classic scripts share the global scope.
+function obfuscateWorker() {
+  onmessage = async ({ data: { html, parser } }) => {
+    try {
+      importScripts(parser, 'https://cdn.jsdelivr.net/npm/javascript-obfuscator@4.1.1/dist/index.browser.js');
+      let index = 0;
+      const done = await HTMLMinifier.minify(html, {
+        removeAttributeQuotes: true,
+        minifyJS(code, inline) {
+          if (inline || !code.trim()) return code;
+          return JavaScriptObfuscator.obfuscate(code, {
+            seed: 536, identifierNamesGenerator: 'mangled', identifiersPrefix: 'hp' + index++ + '_',
+            renameGlobals: false, ignoreImports: true, simplify: false,
+            stringArrayThreshold: 0.5, stringArrayRotate: false, stringArrayIndexShift: false,
+            stringArrayCallsTransform: false,
+          }).getObfuscatedCode().replace(/<\/(script)/gi, '<\\/$1');
+        },
+      });
+      postMessage({ done });
+    } catch (e) { postMessage({ error: String(e.message || e) }); }
+  };
+}
+
 // Roadroller runs in a Web Worker made from a Blob, so the UI stays responsive.
 // A classic worker with a dynamic import(): from file:// Chrome refuses Blob *module* workers.
-const WORKER_SRC = `
+const ROADROLLER_SRC = `
 onmessage = async ({ data: html }) => {
   try {
     const { Packer } = await import('${ROADROLLER_URL}');
@@ -285,22 +305,22 @@ onmessage = async ({ data: html }) => {
 // So the doctype goes before the script, and the script removes itself.
 async function packRoadroller(html, onProgress) {
   const [doctype, rest] = splitDoctype(html);
-  const code = await runRoadroller(rest, onProgress);
+  const code = await runWorker(ROADROLLER_SRC, rest, onProgress);
   return doctype + '<script>' + code + ';document.currentScript.remove()</' + 'script>';
 }
 
-function runRoadroller(html, onProgress) {
+function runWorker(source, input, onProgress) {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' }));
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     worker = new Worker(url);
     URL.revokeObjectURL(url);
-    worker.onerror = e => reject(new Error(e.message || 'could not load the Roadroller worker'));
+    worker.onerror = e => reject(new Error(e.message || 'could not load the worker'));
     worker.onmessage = ({ data }) => {
       if (data.error) reject(new Error(data.error));
-      else if (data.done) resolve(data.done);
+      else if ('done' in data) resolve(data.done);
       else onProgress(data);
     };
-    worker.postMessage(html);
+    worker.postMessage(input);
   });
 }
 
@@ -328,7 +348,7 @@ function render(rawSize, minSize, candidates) {
     [name, h.toLocaleString('en'), u == null ? '' : u.toLocaleString('en'), ratio(h)].forEach(t => tr.insertCell().textContent = t);
   };
   row('Raw', rawSize);
-  row('Minified', minSize);
+  row($('optObfuscate').checked ? 'Minified + obfuscated' : 'Minified', minSize);
   const sized = candidates.map(c => ({ ...c, size: bytes(c.html), uri: dataUri(c.html) }));
   const best = sized.reduce((a, b) => (b.size < a.size ? b : a));
   for (const c of sized) row('Final · ' + c.name + (c === best ? ' ✓' : ''), c.size, bytes(c.uri), c === best ? 'win' : '');
@@ -397,19 +417,30 @@ async function run() {
   if (!src.trim()) return;
   const id = ++runId;
   stopWorker();
+  ['copyHtml', 'download', 'copyUri', 'dlQr'].forEach(id => $(id).disabled = true);
+  $('outHtml').value = $('outUri').value = '';
   setStatus('Minifying…');
   const { html: page, used, served } = assets.size ? await inlineAssets(src) : { html: src, used: [], served: [] };
   if (id !== runId) return;
+  const obfuscate = $('optObfuscate').checked;
   let bare;
   try {
     bare = await HTMLMinifier.minify(page, minifyOptions($('optAggr').checked));
   } catch (e) { if (id === runId) setStatus('Minify error: ' + (e.message || e)); return; }
   if (id !== runId) return;
+  if (obfuscate) {
+    setStatus('Obfuscating…');
+    try {
+      bare = await runWorker('(' + obfuscateWorker + ')()', { html: bare, parser: $('minifier').src });
+    } catch (e) { if (id === runId) setStatus('Obfuscation error: ' + e.message); return; }
+    finally { if (id === runId) stopWorker(); }
+    if (id !== runId) return;
+  }
   // the shim is written minified already: it joins after the minifier, as text (base64) or, in deflate, as raw bytes
   const min = withShim(bare, textShim(served));
   const rawSize = bytes(src) + [...used, ...served].reduce((n, k) => n + assets.get(k).file.size, 0), minSize = bytes(min);
   // the minified page itself is a candidate too: on tiny pages the loader costs more than it saves
-  const candidates = [{ name: 'minified only', html: min }];
+  const candidates = [{ name: obfuscate ? 'obfuscated' : 'minified only', html: min }];
   if ($('optDeflate').checked) candidates.push({ name: 'deflate', html: served.length ? await packDeflateFiles(bare, served) : await packDeflate(min) });
   if (id !== runId) return;
   let best = render(rawSize, minSize, candidates);
@@ -509,7 +540,7 @@ $('openDir').onclick = () => $('dir').click();
 $('file').onchange = e => loadFiles(pickedFiles(e.target));
 $('dir').onchange = e => loadFiles(pickedFiles(e.target));
 $('run').onclick = run;
-['optDeflate', 'optRoad', 'optAggr'].forEach(id => $(id).onchange = run);
+['optDeflate', 'optRoad', 'optAggr', 'optObfuscate'].forEach(id => $(id).onchange = run);
 
 async function copy(text, btn) {
   await navigator.clipboard.writeText(text);
