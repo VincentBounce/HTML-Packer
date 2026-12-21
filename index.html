@@ -34,7 +34,7 @@
   button { font: inherit; padding: 4px 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--text); cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
   button:disabled { opacity: .45; cursor: default; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:enabled { background: var(--accent); border-color: var(--accent); color: #fff; }
   label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
   .note { color: var(--muted); font-size: 12px; white-space: pre-line; } /* a \n in a note starts a new line */
   .note:empty { display: none; } /* an empty note takes no room (no line, no gap) */
@@ -51,7 +51,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.5.0</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.5.1</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -73,7 +73,7 @@
         <label title="Roadroller packer (slow: several seconds, in a worker)"><input type="checkbox" id="optRoad"> Roadroller</label>
         <label title="Run three Terser passes with unsafe optimizations and remove default attributes such as type=text. May change behavior or break selectors"><input type="checkbox" id="optAggr"> Aggressive</label>
         <label title="Make inline JavaScript harder to read while keeping global names. Can increase file size and loading time"><input type="checkbox" id="optObfuscate"> Obfuscate</label>
-        <button id="run" class="primary" style="margin-left:auto">Compact</button>
+        <button id="run" disabled class="primary" style="margin-left:auto">Compact</button>
       </div>
       <div class="row"><span id="status" class="note"></span><progress id="prog" max="1" value="0" hidden></progress></div>
       <table id="sizes">
@@ -170,7 +170,7 @@ function withShim(html, shim) {
 
 // Scripts and stylesheets go inline, media become data: URIs (the files the page links to, ticked or not);
 // returns the page, those files, and the ticked files left for the fetch shim
-async function inlineAssets(html) {
+async function inlineAssets(html, selected) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const used = new Set();
   const take = async ref => { const k = assetKey(ref || ''), a = k != null && assets.get(k); if (a) { used.add(k); return [k, await bytesOf(a)]; } };
@@ -197,7 +197,7 @@ async function inlineAssets(html) {
     if (a) m.setAttribute(attr, 'data:' + mime(a[0]) + ';base64,' + base64(a[1]));
   }
   const doctype = doc.doctype ? '<!DOCTYPE ' + doc.doctype.name + '>' : '';
-  const served = embedded().map(([k]) => k).filter(k => !used.has(k));
+  const served = selected.filter(k => !used.has(k));
   for (const k of served) await bytesOf(assets.get(k));
   return { html: doctype + doc.documentElement.outerHTML, used: [...used], served };
 }
@@ -338,7 +338,7 @@ function setStatus(text, ratio) {
 }
 
 // rows: [{ name, html }], the smallest final candidate wins
-function render(rawSize, minSize, candidates) {
+function render(rawSize, minSize, candidates, obfuscate) {
   const ratio = n => (100 * n / rawSize).toFixed(1) + ' %';
   const tb = $('sizes').tBodies[0];
   tb.innerHTML = '';
@@ -348,7 +348,7 @@ function render(rawSize, minSize, candidates) {
     [name, h.toLocaleString('en'), u == null ? '' : u.toLocaleString('en'), ratio(h)].forEach(t => tr.insertCell().textContent = t);
   };
   row('Raw', rawSize);
-  row($('optObfuscate').checked ? 'Minified + obfuscated' : 'Minified', minSize);
+  row(obfuscate ? 'Minified + obfuscated' : 'Minified', minSize);
   const sized = candidates.map(c => ({ ...c, size: bytes(c.html), uri: dataUri(c.html) }));
   const best = sized.reduce((a, b) => (b.size < a.size ? b : a));
   for (const c of sized) row('Final · ' + c.name + (c === best ? ' ✓' : ''), c.size, bytes(c.uri), c === best ? 'win' : '');
@@ -412,20 +412,48 @@ function showQr(uri) {
 
 /* ---- Run --------------------------------------------------------------- */
 
+// A run uses the options at click time, even if they change while a worker is busy.
+const options = [...document.querySelectorAll('input[id^="opt"]')];
+const settings = () => ({
+  ...Object.fromEntries(options.map(input => [input.id, input.checked])),
+  selected: embedded().map(([key]) => key),
+});
+let busy = false, last = null;
+
+function updateCompact() {
+  const text = $('src').value;
+  const current = last && last.text === text && last.assets === assets && last.settings === JSON.stringify(settings());
+  const reason = busy ? 'Packing in progress' : !text.trim() ? 'Add HTML first' : current ? 'Result is up to date' : '';
+  $('run').disabled = !!reason;
+  $('run').title = reason || 'Apply the current settings (⌘/Ctrl + Enter)';
+}
+
 async function run() {
-  const src = $('src').value;
-  if (!src.trim()) return;
+  const text = $('src').value, config = settings();
   const id = ++runId;
   stopWorker();
+  last = null;
+  busy = !!text.trim();
+  updateCompact();
+  if (!busy) { setStatus(''); return; }
+  try {
+    if (await pack(id, text, config) && id === runId) last = { text, assets, settings: JSON.stringify(config) };
+  } catch (e) {
+    if (id === runId) setStatus('Packing error: ' + e.message);
+  } finally {
+    if (id === runId) { busy = false; updateCompact(); }
+  }
+}
+
+async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfuscate, selected }) {
   ['copyHtml', 'download', 'copyUri', 'dlQr'].forEach(id => $(id).disabled = true);
   $('outHtml').value = $('outUri').value = '';
   setStatus('Minifying…');
-  const { html: page, used, served } = assets.size ? await inlineAssets(src) : { html: src, used: [], served: [] };
+  const { html: page, used, served } = assets.size ? await inlineAssets(src, selected) : { html: src, used: [], served: [] };
   if (id !== runId) return;
-  const obfuscate = $('optObfuscate').checked;
   let bare;
   try {
-    bare = await HTMLMinifier.minify(page, minifyOptions($('optAggr').checked));
+    bare = await HTMLMinifier.minify(page, minifyOptions(optAggr));
   } catch (e) { if (id === runId) setStatus('Minify error: ' + (e.message || e)); return; }
   if (id !== runId) return;
   if (obfuscate) {
@@ -441,10 +469,10 @@ async function run() {
   const rawSize = bytes(src) + [...used, ...served].reduce((n, k) => n + assets.get(k).file.size, 0), minSize = bytes(min);
   // the minified page itself is a candidate too: on tiny pages the loader costs more than it saves
   const candidates = [{ name: obfuscate ? 'obfuscated' : 'minified only', html: min }];
-  if ($('optDeflate').checked) candidates.push({ name: 'deflate', html: served.length ? await packDeflateFiles(bare, served) : await packDeflate(min) });
+  if (optDeflate) candidates.push({ name: 'deflate', html: served.length ? await packDeflateFiles(bare, served) : await packDeflate(min) });
   if (id !== runId) return;
-  let best = render(rawSize, minSize, candidates);
-  if (!$('optRoad').checked) { setStatus('Kept: ' + best.name); return; }
+  let best = render(rawSize, minSize, candidates, obfuscate);
+  if (!optRoad) { setStatus('Kept: ' + best.name); return true; }
   setStatus('Roadroller: loading…', 0);
   const t0 = performance.now();
   try {
@@ -453,8 +481,9 @@ async function run() {
     });
     if (id !== runId) return;
     candidates.push({ name: 'Roadroller', html });
-    best = render(rawSize, minSize, candidates);
+    best = render(rawSize, minSize, candidates, obfuscate);
     setStatus('Roadroller: ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s. Kept: ' + best.name);
+    return true;
   } catch (e) {
     if (id === runId) setStatus('Roadroller error: ' + e.message + '. Kept: ' + best.name);
   } finally { if (id === runId) stopWorker(); }
@@ -477,7 +506,7 @@ function showFiles() {
     const label = document.createElement('label');
     const input = Object.assign(document.createElement('input'), { type: 'checkbox', checked: files.every(a => a.on) });
     input.indeterminate = !input.checked && files.some(a => a.on);
-    input.onchange = () => { files.forEach(a => a.on = input.checked); run(); };
+    input.onchange = () => { files.forEach(a => a.on = input.checked); updateCompact(); };
     const total = size(files.reduce((n, a) => n + a.file.size, 0));
     label.title = g.endsWith('/') ? 'Unticked when loaded: a subfolder (tools, older versions, other pages). The files the page links to are inside anyway'
       : isDoc(g) ? 'Unticked when loaded: a document file that pages rarely fetch' : 'Inside the page when ticked';
@@ -534,13 +563,15 @@ src.addEventListener('drop', async e => {
   loadFiles(list);
 });
 src.addEventListener('paste', () => { fileName = 'page.html'; assets = new Map(); showFiles(); setTimeout(run, 0); });
-src.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(); });
+src.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('run').click(); } });
 $('open').onclick = () => $('file').click();
 $('openDir').onclick = () => $('dir').click();
 $('file').onchange = e => loadFiles(pickedFiles(e.target));
 $('dir').onchange = e => loadFiles(pickedFiles(e.target));
 $('run').onclick = run;
-['optDeflate', 'optRoad', 'optAggr', 'optObfuscate'].forEach(id => $(id).onchange = run);
+src.oninput = updateCompact;
+options.forEach(input => input.onchange = updateCompact);
+updateCompact();
 
 async function copy(text, btn) {
   await navigator.clipboard.writeText(text);

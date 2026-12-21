@@ -24,6 +24,8 @@ Outputs: the final HTML (copy, download), the `data:` URI (copy; only `%`, `#` a
 - Paste HTML into the input box, or
 - drop an `.html` file, several files, or a folder on it, or use **Open files…** / **Open folder…**.
 
+Opening, dropping or pasting starts packing automatically. After editing HTML or changing options or file selections, click **Compact** to apply the changes. It stays disabled while packing or when the result is up to date.
+
 With several files, the page is the shallowest `.html` (`index.html` first). The files it links to (scripts, stylesheets, images) always go inside. Every other file is listed with a box, one per file in the page's folder and one per subfolder: ticked, it is served to `fetch()` from inside the page. The page's folder starts ticked, except licence, readme, changelog and Markdown files; subfolders start unticked (tools, older versions, other pages). A file is read only when it goes in, and hidden folders (`.git`…) are not even walked: a whole project folder such as [Tessera](https://github.com/VincentBounce/Tessera) packs in a few seconds into its page alone (3.1 MB → 613 KB).
 
 ## Examples

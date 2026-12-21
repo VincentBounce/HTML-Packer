@@ -70,7 +70,9 @@ for (const name of examples) {
     return { min, deflate, roadroller };
   }, src);
   // 2) the UI itself: paste, both modes on, wait for Roadroller, read the kept HTML and the URI
-  await toolPage.evaluate(src => { $('optRoad').checked = true; $('optDeflate').checked = true; $('src').value = src; }, src);
+  await toolPage.check('#optRoad');
+  await toolPage.check('#optDeflate');
+  await toolPage.fill('#src', src);
   await toolPage.click('#run');
   await toolPage.waitForFunction(() => /Roadroller: [\d.]+ s|error/.test($('status').textContent), null, { timeout: 120000 });
   const ui = await toolPage.evaluate(() => ({ html: $('outHtml').value, uri: $('outUri').value, status: $('status').textContent }));
