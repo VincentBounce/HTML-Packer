@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "es-module-lexer": "1.7.0",
+    "ipaddr.js": "2.2.0",
+    "playwright-core": "1.62.1",
+    "postcss-value-parser": "4.2.0"
+  }
+}

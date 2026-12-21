@@ -28,7 +28,8 @@
   .grow { flex: 1; }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .label { font-weight: 600; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-right: auto; }
-  textarea { width: 100%; flex: 1; min-height: 60px; resize: none; border: 1px solid var(--line); border-radius: 4px; padding: 6px;
+  textarea { width: 100%; min-height: 60px; resize: none; }
+  textarea, #url { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 6px;
              font: 12px/1.35 var(--mono); color: var(--text); background: #fbfcfd; }
   #src.drag { border-color: var(--accent); background: #eef4ff; }
   button { font: inherit; padding: 4px 12px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--text); cursor: pointer; }
@@ -51,11 +52,20 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.5.1</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.0</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
   <div class="col">
+    <form class="card" id="import">
+      <div class="row">
+        <label class="label" for="url">URL</label>
+        <input id="url" type="url" required placeholder="https://…" spellcheck="false">
+        <button id="fetch" class="primary" title="Load the page into Input without compressing it">Fetch</button>
+        <button id="save" type="button" disabled>Save HTML</button>
+      </div>
+      <div id="importNote" class="note" role="status"></div>
+    </form>
     <div class="card grow">
       <div class="row">
         <span class="label">Input</span>
@@ -168,18 +178,15 @@ function withShim(html, shim) {
   return doctype + '<script>' + shim + '</' + 'script>' + rest;
 }
 
-// Scripts and stylesheets go inline, media become data: URIs (the files the page links to, ticked or not);
-// returns the page, those files, and the ticked files left for the fetch shim
-async function inlineAssets(html, selected) {
+// Folder and URL imports share the same HTML transformations.
+async function inlineResources(html, resolve) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const used = new Set();
-  const take = async ref => { const k = assetKey(ref || ''), a = k != null && assets.get(k); if (a) { used.add(k); return [k, await bytesOf(a)]; } };
-  const text = u8 => new TextDecoder().decode(u8);
+  const take = resolve(doc);
   for (const s of doc.querySelectorAll('script[src]')) {
     const a = await take(s.getAttribute('src'));
     if (!a) continue;
     s.removeAttribute('src');
-    s.textContent = text(a[1]).replace(/<\/(script)/gi, '<\\/$1');
+    s.textContent = a.replace(/<\/(script)/gi, '<\\/$1');
     // an inline classic script ignores defer: run it after parsing, as before
     if (s.defer && s.type !== 'module') { s.removeAttribute('defer'); doc.body.append(s); }
   }
@@ -188,18 +195,30 @@ async function inlineAssets(html, selected) {
     if (!a) continue;
     const style = doc.createElement('style');
     if (l.media) style.media = l.media;
-    style.textContent = text(a[1]).replace(/<\/(style)/gi, '<\\/$1');
+    style.textContent = a.replace(/<\/(style)/gi, '<\\/$1');
     l.replaceWith(style);
   }
   for (const m of doc.querySelectorAll('img[src], audio[src], video[src], source[src], link[rel~=icon][href]')) {
     const attr = m.hasAttribute('src') ? 'src' : 'href';
-    const a = await take(m.getAttribute(attr));
-    if (a) m.setAttribute(attr, 'data:' + mime(a[0]) + ';base64,' + base64(a[1]));
+    const a = await take(m.getAttribute(attr), true);
+    if (a) m.setAttribute(attr, a);
   }
   const doctype = doc.doctype ? '<!DOCTYPE ' + doc.doctype.name + '>' : '';
+  return doctype + doc.documentElement.outerHTML;
+}
+
+async function inlineAssets(html, selected) {
+  const used = new Set();
+  const page = await inlineResources(html, () => async (ref, media) => {
+    const k = assetKey(ref || ''), asset = k != null && assets.get(k);
+    if (!asset) return;
+    used.add(k);
+    const data = await bytesOf(asset);
+    return media ? 'data:' + mime(k) + ';base64,' + base64(data) : new TextDecoder().decode(data);
+  });
   const served = selected.filter(k => !used.has(k));
   for (const k of served) await bytesOf(assets.get(k));
-  return { html: doctype + doc.documentElement.outerHTML, used: [...used], served };
+  return { html: page, used: [...used], served };
 }
 
 /* ---- Minify ------------------------------------------------------------ */
@@ -424,6 +443,8 @@ function updateCompact() {
   const text = $('src').value;
   const current = last && last.text === text && last.assets === assets && last.settings === JSON.stringify(settings());
   const reason = busy ? 'Packing in progress' : !text.trim() ? 'Add HTML first' : current ? 'Result is up to date' : '';
+  $('save').disabled = !text.trim();
+  $('save').title = $('save').disabled ? 'Add HTML first' : 'Download the contents of Input without compression';
   $('run').disabled = !!reason;
   $('run').title = reason || 'Apply the current settings (⌘/Ctrl + Enter)';
 }
@@ -446,8 +467,7 @@ async function run() {
 }
 
 async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfuscate, selected }) {
-  ['copyHtml', 'download', 'copyUri', 'dlQr'].forEach(id => $(id).disabled = true);
-  $('outHtml').value = $('outUri').value = '';
+  clearOutput();
   setStatus('Minifying…');
   const { html: page, used, served } = assets.size ? await inlineAssets(src, selected) : { html: src, used: [], served: [] };
   if (id !== runId) return;
@@ -489,6 +509,131 @@ async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfus
   } finally { if (id === runId) stopWorker(); }
 }
 
+/* ---- URL import --------------------------------------------------------- */
+
+const localCapture = ['localhost:8361', '127.0.0.1:8361'].includes(location.host);
+let importing;
+
+function clearOutput() {
+  ['copyHtml', 'download', 'copyUri', 'dlQr'].forEach(id => $(id).disabled = true);
+  $('outHtml').value = $('outUri').value = $('uriNote').textContent = '';
+  $('sizes').tBodies[0].replaceChildren();
+  $('preview').removeAttribute('srcdoc');
+  $('qr').hidden = true;
+}
+
+// Included in a saved page. Resolve constructed paths before Request or Image turns them into file: URLs.
+function replay(base, files) {
+  const resolve = value => {
+    try {
+      const key = new URL(value, base).href;
+      return Object.hasOwn(files, key) ? files[key] : value;
+    } catch { return value; }
+  };
+  const get = window.fetch;
+  window.fetch = (input, options) => get(input instanceof Request ? input : resolve(input), options);
+  window.Request = new Proxy(Request, {
+    construct(target, [input, options], ctor) {
+      return Reflect.construct(target, [input instanceof target ? input : resolve(input), options], ctor);
+    }
+  });
+  const image = HTMLImageElement.prototype, src = Object.getOwnPropertyDescriptor(image, 'src');
+  Object.defineProperty(image, 'src', { ...src, set(value) { src.set.call(this, resolve(value)); } });
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url, ...args) { return open.call(this, method, resolve(url), ...args); };
+}
+
+// Skip DOM serialization when no other files were loaded.
+async function assemble({ html, url, files }) {
+  if (!files.length) return html;
+  const resources = new Map(files.map(([key, data]) => [key, data]));
+  const used = new Set();
+  let base;
+  const page = await inlineResources(html, doc => {
+    base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || '', url).href;
+    doc.querySelectorAll('link[rel=modulepreload], link[rel=preload]').forEach(link => link.remove());
+    const imports = Object.fromEntries(files.filter(([, , module]) => module).map(([key, code]) =>
+      [key, 'data:text/javascript;base64,' + base64(new TextEncoder().encode(code))]));
+    if (Object.keys(imports).length) {
+      const map = doc.createElement('script');
+      map.type = 'importmap';
+      map.textContent = JSON.stringify({ imports }).replace(/</g, '\\u003c');
+      doc.head.prepend(map);
+    }
+    return ref => {
+      const key = new URL(ref, base).href;
+      used.add(key);
+      return resources.get(key);
+    };
+  });
+  const dynamic = files.filter(([key, data, module]) => !used.has(key) && !module && data.startsWith('data:'));
+  if (!dynamic.length) return page;
+  const args = JSON.stringify([base, Object.fromEntries(dynamic)]).replace(/</g, '\\u003c');
+  return withShim(page, '(' + replay + ')(...' + args + ');');
+}
+
+async function readURL(url, signal) {
+  const response = localCapture
+    ? await fetch('/capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }), signal })
+    : await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+  if (!response.ok) throw Error(localCapture ? await response.text() : 'HTTP ' + response.status);
+  if (localCapture) return response.json();
+  if (!/^text\/html\b/i.test(response.headers.get('content-type'))) throw Error('This URL did not return HTML');
+  return { html: await response.text(), url: response.url, files: [] };
+}
+
+function cancelImport() {
+  importing?.abort();
+  importing = null;
+  $('fetch').disabled = false;
+  $('importNote').textContent = '';
+}
+
+function prefillURL() {
+  cancelImport();
+  $('url').value = new URLSearchParams(location.hash.slice(1)).get('url') || '';
+}
+window.addEventListener('hashchange', prefillURL);
+prefillURL();
+$('url').oninput = cancelImport;
+$('import').onsubmit = async event => {
+  event.preventDefault();
+  const note = $('importNote');
+  const url = new URL($('url').value);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+    note.textContent = 'Enter a public HTTP or HTTPS URL without credentials';
+    return;
+  }
+  importing = new AbortController();
+  const { signal } = importing;
+  $('fetch').disabled = true;
+  note.textContent = localCapture ? 'Fetching page and startup resources…' : 'Fetching HTML…';
+  try {
+    const result = await readURL(url.href, signal);
+    const html = await assemble(result);
+    if (signal.aborted) return;
+    const final = new URL(result.url);
+    fileName = /\.html?$/i.test(final.pathname) ? final.pathname.split('/').pop() : final.hostname + '.html';
+    ++runId;
+    stopWorker();
+    busy = false;
+    last = null;
+    assets = new Map();
+    showFiles();
+    clearOutput();
+    setStatus('');
+    src.value = html;
+    updateCompact();
+    note.textContent = size(bytes(html)) + (localCapture ? ' · ' + result.files.length + ' startup files' +
+      (result.missing ? ' · ' + result.missing + ' unavailable' : '') : ' · HTML only, external files stay online');
+  } catch (e) {
+    if (!signal.aborted) note.textContent = !localCapture && e instanceof TypeError
+      ? 'Network or CORS error. Try the local edition or Open files…' : 'Fetch failed: ' + e.message;
+  } finally {
+    if (!signal.aborted) { importing = null; $('fetch').disabled = false; }
+  }
+};
+
 /* ---- Input and buttons --------------------------------------------------- */
 
 // One box per file beside the page, and one per subfolder (all its files): ticked, it goes inside the page
@@ -519,6 +664,7 @@ function showFiles() {
 // .html (index.html first); the files in its folder and below become its assets (read only when they go in);
 // hidden files are skipped.
 async function loadFiles(list) {
+  cancelImport();
   list = list.filter(f => !f.path.split('/').some(p => p.startsWith('.')));
   const depth = f => f.path.split('/').length;
   const isIndex = f => /(^|\/)index\.html?$/i.test(f.path);
@@ -569,7 +715,7 @@ $('openDir').onclick = () => $('dir').click();
 $('file').onchange = e => loadFiles(pickedFiles(e.target));
 $('dir').onchange = e => loadFiles(pickedFiles(e.target));
 $('run').onclick = run;
-src.oninput = updateCompact;
+src.oninput = () => { cancelImport(); updateCompact(); };
 options.forEach(input => input.onchange = updateCompact);
 updateCompact();
 
@@ -586,6 +732,7 @@ function save(blob, suffix) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+$('save').onclick = () => save(new Blob([src.value], { type: 'text/html' }), '.html');
 $('download').onclick = () => save(new Blob([$('outHtml').value], { type: 'text/html' }), '.min.html');
 $('dlQr').onclick = () => $('qr').toBlob(blob => save(blob, '.qr.png'));
 </script>

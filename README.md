@@ -4,6 +4,16 @@ Turns an HTML page, or a whole folder, into one file as small as possible: a `.h
 
 **[Open HTML Packer](https://vincentbounce.github.io/HTML-Packer/)**: one page, nothing to install. It also runs from a double-click: save `index.html` and open it (the libraries load from jsDelivr, so it needs internet).
 
+## Import a URL
+
+Enter a public page URL and click **Fetch**. Review or edit **Input**, then use **Save HTML** for an uncompressed copy or **Compact** for a packed copy. Only open saved pages you trust. Their scripts run when opened.
+
+On GitHub Pages and from a double-click, the browser can read pages that allow cross-origin access. This mode copies the HTML alone. External resources still require a network connection and relative links may break.
+
+The [local edition](http://localhost:8361/) also captures startup resources with an isolated Chrome for Testing. To install on another machine with Node.js 22 or later, run `npm ci`, `npx playwright-core install chromium`, then `node tools/server.mjs`. Set `CHROME_FOR_TESTING` to choose a specific Chrome for Testing executable.
+
+The local server accepts public HTTP and HTTPS pages on standard ports over IPv4. It captures GET requests up to network idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. Resources loaded after interaction, authenticated content, live APIs and server logic may still require the original site. A captured page is not guaranteed to run offline.
+
 ## What it does
 
 1. **Inline** (when a folder or several files are given): `<script src>` and stylesheets go inside the page, images, audio, video and icons become `data:` URIs, and every other file is served to `fetch()` from inside the page (in deflate mode as raw bytes in a deflate stream of their own, not as base64). A page that only runs from a local server (because it fetches its data files) then runs with a double-click from `file://`.
