@@ -49,6 +49,8 @@ Paste HTML into **Input**, drop files or a folder there, or use **Open files…*
 
 For folders, HTML Packer chooses the shallowest HTML page, preferring `index.html` at the same depth. It inlines linked scripts, stylesheets and media. Use the checkboxes to include extra files that the page requests through `fetch()`. Files beside the page are selected by default except documentation. Subfolders start unchecked and hidden folders are skipped.
 
+A page saved from a published claude.ai artifact carries about 45 KB of claude.ai's own runtime. HTML Packer leaves it out of the result and says so next to **Kept**. An artifact that calls claude.ai features, such as its database, loses them outside claude.ai.
+
 ## Packing options
 
 HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/html-minifier-terser), CSS with [csso](https://github.com/css/csso) and JavaScript with Terser. It compares the result with each selected packing method and keeps the smallest HTML file.
@@ -86,7 +88,7 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 node tests/roundtrip.mjs
 ```
 
-Each of the three single-file examples is packed by the tool itself (minified, deflate, Roadroller, the UI's pick and its `data:` URI); every result must render the same normalized DOM and the same pixels as the original.
+Each of the three single-file examples is packed by the tool itself (minified, deflate, Roadroller, the UI's pick and its `data:` URI); every result must render the same normalized DOM and the same pixels as the original. A page carrying the claude.ai runtime block must pack to the same result as without it.
 
 ```bash
 node tests/q1k3.cjs

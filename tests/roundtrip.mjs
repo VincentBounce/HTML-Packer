@@ -101,6 +101,20 @@ for (const name of examples) {
   rows.push({ name, raw: bytes(src), min: bytes(out.min), deflate: bytes(out.deflate), roadroller: bytes(out.roadroller),
               kept: ui.status.replace(/.*Kept: /, ''), html: bytes(ui.html), uri: bytes(ui.uri) });
 }
+// the block claude.ai adds to a served artifact must leave no trace in the result
+const plain = fs.readFileSync(path.join(root, 'examples', 'canvas.html'), 'utf8');
+const served = plain.replace('<head>', '<head><!-- frame-runtime --><script>window.__FRAME = 1;\n</script><!-- /frame-runtime -->');
+await toolPage.uncheck('#optRoad');
+const packed = [];
+for (const src of [plain, served]) {
+  await toolPage.fill('#src', src);
+  await toolPage.click('#run');
+  await toolPage.waitForFunction(() => /^Kept|error/.test($('status').textContent), null, { timeout: 30000 });
+  packed.push(await toolPage.evaluate(() => $('outHtml').value));
+}
+const runtimeOk = served !== plain && packed[0] === packed[1];
+if (!runtimeOk) failed++;
+console.log((runtimeOk ? 'ok  ' : 'FAIL') + ' claude.ai runtime removed');
 await browser.close();
 console.table(rows);
 if (errors.length) { console.log('page errors:\n' + errors.join('\n')); failed++; }

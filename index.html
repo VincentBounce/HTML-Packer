@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.1</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.2</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -177,6 +177,9 @@ function withShim(html, shim) {
   const [doctype, rest] = splitDoctype(html);
   return doctype + '<script>' + shim + '</' + 'script>' + rest;
 }
+
+// claude.ai adds its own runtime (about 45 KB) to the artifacts it serves, between these two comments; it only works there
+const withoutClaudeRuntime = html => html.replace(/<!-- frame-runtime -->.*?<!-- \/frame-runtime -->/s, '');
 
 // Folder and URL imports share the same HTML transformations.
 async function inlineResources(html, resolve) {
@@ -466,9 +469,10 @@ async function run() {
   }
 }
 
-async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfuscate, selected }) {
+async function pack(id, input, { optAggr, optDeflate, optRoad, optObfuscate: obfuscate, selected }) {
   clearOutput();
   setStatus('Minifying…');
+  const src = withoutClaudeRuntime(input), removed = src === input ? '' : ' · claude.ai runtime removed';
   const { html: page, used, served } = assets.size ? await inlineAssets(src, selected) : { html: src, used: [], served: [] };
   if (id !== runId) return;
   let bare;
@@ -486,13 +490,13 @@ async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfus
   }
   // the shim is written minified already: it joins after the minifier, as text (base64) or, in deflate, as raw bytes
   const min = withShim(bare, textShim(served));
-  const rawSize = bytes(src) + [...used, ...served].reduce((n, k) => n + assets.get(k).file.size, 0), minSize = bytes(min);
+  const rawSize = bytes(input) + [...used, ...served].reduce((n, k) => n + assets.get(k).file.size, 0), minSize = bytes(min);
   // the minified page itself is a candidate too: on tiny pages the loader costs more than it saves
   const candidates = [{ name: obfuscate ? 'obfuscated' : 'minified only', html: min }];
   if (optDeflate) candidates.push({ name: 'deflate', html: served.length ? await packDeflateFiles(bare, served) : await packDeflate(min) });
   if (id !== runId) return;
   let best = render(rawSize, minSize, candidates, obfuscate);
-  if (!optRoad) { setStatus('Kept: ' + best.name); return true; }
+  if (!optRoad) { setStatus('Kept: ' + best.name + removed); return true; }
   setStatus('Roadroller: loading…', 0);
   const t0 = performance.now();
   try {
@@ -502,10 +506,10 @@ async function pack(id, src, { optAggr, optDeflate, optRoad, optObfuscate: obfus
     if (id !== runId) return;
     candidates.push({ name: 'Roadroller', html });
     best = render(rawSize, minSize, candidates, obfuscate);
-    setStatus('Roadroller: ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s. Kept: ' + best.name);
+    setStatus('Roadroller: ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s. Kept: ' + best.name + removed);
     return true;
   } catch (e) {
-    if (id === runId) setStatus('Roadroller error: ' + e.message + '. Kept: ' + best.name);
+    if (id === runId) setStatus('Roadroller error: ' + e.message + '. Kept: ' + best.name + removed);
   } finally { if (id === runId) stopWorker(); }
 }
 
