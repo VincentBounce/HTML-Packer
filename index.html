@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.3</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.4</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -594,12 +594,22 @@ async function assemble({ html, url, files }) {
 
 // A claude.ai/artifact/<id> link opens the claude.ai site around the page. The page itself is served from a host
 // named after the artifact's UUID, which <id> spells in base 58.
+const artifactId = url => url.match(/^https:\/\/claude\.ai\/artifact\/([1-9A-HJ-NP-Za-km-z]{16,22})(?![\w-])/)?.[1];
 function artifactPage(url) {
-  const [, id] = url.match(/^https:\/\/claude\.ai\/artifact\/([1-9A-HJ-NP-Za-km-z]{16,22})(?![\w-])/) || [];
+  const id = artifactId(url);
   if (!id) return url;
   const digits = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   const hex = [...id].reduce((n, c) => n * 58n + BigInt(digits.indexOf(c)), 0n).toString(16).padStart(32, '0');
   return 'https://' + hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') + '.frame.claudeusercontent.com/_f/current/';
+}
+
+// "2026-12-21 Dusk sim ClaudeArtifact[<id>].html": the day this version was published (its Unix time is in the
+// address the page is served from) and the page title, without the characters file names refuse
+function artifactName(id, servedFrom, html) {
+  const time = servedFrom.match(/\/_f\/(\d{10})-/)?.[1];
+  const day = time && new Date(time * 1000).toLocaleDateString('sv'); // Swedish dates are YYYY-MM-DD
+  const title = new DOMParser().parseFromString(html, 'text/html').title.replace(/[\\/:*?"<>|\s]+/g, ' ').trim();
+  return [day, title, 'ClaudeArtifact[' + id + '].html'].filter(Boolean).join(' ');
 }
 
 async function readURL(url, signal) {
@@ -642,8 +652,8 @@ $('import').onsubmit = async event => {
     const result = await readURL(artifactPage(url.href), signal);
     const html = await assemble(result);
     if (signal.aborted) return;
-    const final = new URL(result.url);
-    fileName = /\.html?$/i.test(final.pathname) ? final.pathname.split('/').pop() : final.hostname + '.html';
+    const final = new URL(result.url), id = artifactId(url.href);
+    fileName = id ? artifactName(id, result.url, html) : /\.html?$/i.test(final.pathname) ? final.pathname.split('/').pop() : final.hostname + '.html';
     ++runId;
     stopWorker();
     busy = false;
