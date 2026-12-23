@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.5</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.6</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -126,6 +126,20 @@ let fileName = 'page.html';
 let assets = new Map(); // files beside the page: path relative to the page's folder → { file, on: served to fetch(), bytes once read }
 let runId = 0;        // each run gets an id; results of a stale run are dropped
 let worker = null;    // the worker of the current run
+
+/* ---- Text areas -------------------------------------------------------- */
+
+// Painting about 130 MB in a text area crashes the tab (64 MB takes 4 s). Above SHOWN_MAX characters an area shows only
+// the start of its text; the whole text is kept here, and everything reads it through textOf.
+const SHOWN_MAX = 10e6;
+const whole = new Map();
+const textOf = id => whole.get(id) ?? $(id).value;
+function setText(id, text) {
+  const long = text.length > SHOWN_MAX;
+  if (long) whole.set(id, text); else whole.delete(id);
+  $(id).value = long ? 'Start of the text only: ' + size(text.length) + ' is too long to show or edit here. The buttons use all of it.\n\n' +
+    text.slice(0, 1e5) + '…' : text;
+}
 
 /* ---- Inline the page's files -------------------------------------------- */
 
@@ -374,8 +388,8 @@ function render(rawSize, minSize, candidates, obfuscate) {
   const sized = candidates.map(c => ({ ...c, size: bytes(c.html), uri: dataUri(c.html) }));
   const best = sized.reduce((a, b) => (b.size < a.size ? b : a));
   for (const c of sized) row('Final · ' + c.name + (c === best ? ' ✓' : ''), c.size, bytes(c.uri), c === best ? 'win' : '');
-  $('outHtml').value = best.html;
-  $('outUri').value = best.uri;
+  setText('outHtml', best.html);
+  setText('outUri', best.uri);
   $('preview').srcdoc = best.html;
   showQr(best.uri);
   ['copyHtml', 'download', 'copyUri'].forEach(id => $(id).disabled = false);
@@ -443,7 +457,7 @@ const settings = () => ({
 let busy = false, last = null;
 
 function updateCompact() {
-  const text = $('src').value;
+  const text = textOf('src');
   const current = last && last.text === text && last.assets === assets && last.settings === JSON.stringify(settings());
   const reason = busy ? 'Packing in progress' : !text.trim() ? 'Add HTML first' : current ? 'Result is up to date' : '';
   $('save').disabled = !text.trim();
@@ -453,7 +467,7 @@ function updateCompact() {
 }
 
 async function run() {
-  const text = $('src').value, config = settings();
+  const text = textOf('src'), config = settings();
   const id = ++runId;
   stopWorker();
   last = null;
@@ -520,7 +534,9 @@ let importing;
 
 function clearOutput() {
   ['copyHtml', 'download', 'copyUri', 'dlQr'].forEach(id => $(id).disabled = true);
-  $('outHtml').value = $('outUri').value = $('uriNote').textContent = '';
+  setText('outHtml', '');
+  setText('outUri', '');
+  $('uriNote').textContent = '';
   $('sizes').tBodies[0].replaceChildren();
   $('preview').removeAttribute('srcdoc');
   $('qr').hidden = true;
@@ -662,7 +678,7 @@ $('import').onsubmit = async event => {
     showFiles();
     clearOutput();
     setStatus('');
-    src.value = html;
+    setText('src', html);
     updateCompact();
     note.textContent = size(bytes(html)) + (localCapture ? ' · ' + result.files.length + ' startup files' +
       (result.missing ? ' · ' + result.missing + ' unavailable' : '') : ' · HTML only, external files stay online');
@@ -718,7 +734,7 @@ async function loadFiles(list) {
     assets.set(key, { file: f.file, on: tickedFirst(key) });
   }
   fileName = main.file.name;
-  $('src').value = await main.file.text();
+  setText('src', await main.file.text());
   showFiles();
   run();
 }
@@ -748,14 +764,17 @@ src.addEventListener('drop', async e => {
   for (const entry of entries) await entryFiles(entry, list);
   loadFiles(list);
 });
-src.addEventListener('paste', () => { fileName = 'page.html'; assets = new Map(); showFiles(); setTimeout(run, 0); });
+// A shortened text can only be replaced whole (select all, then paste or delete): editing it would lose the rest
+const locked = () => whole.has('src') && !(src.selectionStart === 0 && src.selectionEnd === src.value.length);
+src.addEventListener('beforeinput', e => { if (locked()) e.preventDefault(); });
+src.addEventListener('paste', () => { if (locked()) return; fileName = 'page.html'; assets = new Map(); showFiles(); setTimeout(run, 0); });
 src.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('run').click(); } });
 $('open').onclick = () => $('file').click();
 $('openDir').onclick = () => $('dir').click();
 $('file').onchange = e => loadFiles(pickedFiles(e.target));
 $('dir').onchange = e => loadFiles(pickedFiles(e.target));
 $('run').onclick = run;
-src.oninput = () => { cancelImport(); updateCompact(); };
+src.oninput = () => { whole.delete('src'); cancelImport(); updateCompact(); };
 options.forEach(input => input.onchange = updateCompact);
 updateCompact();
 
@@ -763,8 +782,8 @@ async function copy(text, btn) {
   await navigator.clipboard.writeText(text);
   const t = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = t, 1000);
 }
-$('copyHtml').onclick = e => copy($('outHtml').value, e.target);
-$('copyUri').onclick = e => copy($('outUri').value, e.target);
+$('copyHtml').onclick = e => copy(textOf('outHtml'), e.target);
+$('copyUri').onclick = e => copy(textOf('outUri'), e.target);
 function save(blob, suffix) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -772,8 +791,8 @@ function save(blob, suffix) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-$('save').onclick = () => save(new Blob([src.value], { type: 'text/html' }), '.html');
-$('download').onclick = () => save(new Blob([$('outHtml').value], { type: 'text/html' }), '.min.html');
+$('save').onclick = () => save(new Blob([textOf('src')], { type: 'text/html' }), '.html');
+$('download').onclick = () => save(new Blob([textOf('outHtml')], { type: 'text/html' }), '.min.html');
 $('dlQr').onclick = () => $('qr').toBlob(blob => save(blob, '.qr.png'));
 </script>
 </body>

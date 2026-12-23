@@ -80,6 +80,8 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 ## Packing limits
 
 - For folder imports, extra files are served through `fetch()` only. CSS `url()` references are left as written. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
+- The URL importer does not capture iframes. When a site shows a game in an iframe, as Squeak Peak's does, the saved file holds the site around the game but not the game.
+- Above 10 MB, the text areas show only the start of a page. Saving, packing, copying and downloading use the whole page.
 - The **Deflate** loader leaves the document open. Scripts that wait for `window.onload` may never start.
 
 ## Tests
