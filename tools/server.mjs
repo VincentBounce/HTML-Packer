@@ -8,7 +8,9 @@ import { extname, join } from 'node:path';
 import ipaddr from 'ipaddr.js';
 import { chromium } from 'playwright-core';
 import css from 'postcss-value-parser';
-import { init, parse } from 'es-module-lexer';
+import { parse } from 'acorn';
+import { simple } from 'acorn-walk';
+import { build } from 'esbuild';
 
 const port = 8361;
 const hosts = new Set(['localhost', '127.0.0.1'].map(host => host + ':' + port));
@@ -58,11 +60,69 @@ async function download(url, budget, signal, redirects = 0) {
 
 const dataURI = file => 'data:' + file.type.split(';')[0] + ';base64,' + file.body.toString('base64');
 
-// Preserve the original base of relative CSS URLs and module specifiers after inlining.
-function resources(files) {
+// Workers cannot see the document's import map. Bundle their graph entirely from
+// captured responses. Never resolve a page's imports against the local filesystem.
+async function bundleWorker(entry, files) {
+  const { outputFiles } = await build({
+    entryPoints: [entry], write: false, bundle: true, format: 'iife', logLevel: 'silent',
+    plugins: [{
+      name: 'capture',
+      setup(api) {
+        api.onResolve({ filter: /.*/ }, ({ path }) => {
+          if (!files.has(path)) throw Error('Missing worker dependency: ' + path);
+          return { path, namespace: 'capture' };
+        });
+        api.onLoad({ filter: /.*/, namespace: 'capture' }, ({ path }) => ({ contents: files.get(path).code }));
+      },
+    }],
+  });
+  return outputFiles[0].text;
+}
+
+// Resolve specifiers before moving modules into data URLs. The original URL is
+// also the base for new URL(relativePath, import.meta.url) at runtime.
+function moduleSource(file, files, aliases, collect) {
+  const code = file.body.toString();
+  let tree;
+  try { tree = parse(code, { ecmaVersion: 'latest', sourceType: 'module' }); }
+  catch { return code; } // Classic scripts can use syntax forbidden in modules.
+  const edits = [];
+  const replace = (node, value) => edits.push([node.start, node.end, JSON.stringify(value)]);
+  function link({ source }) {
+    const name = source?.value;
+    if (typeof name !== 'string') return;
+    const target = aliases.get(name) ?? (/^(?:\.{0,2}\/|https?:)/.test(name) && new URL(name, file.url).href);
+    if (!files.has(target)) return;
+    files.get(target).module = true;
+    replace(source, target);
+  }
+  const metaURL = node => node?.object?.type === 'MetaProperty' && node.object.meta.name === 'import' &&
+    (node.computed ? node.property.value : node.property.name) === 'url';
+  simple(tree, {
+    ImportDeclaration: link, ExportNamedDeclaration: link, ExportAllDeclaration: link, ImportExpression: link,
+    MemberExpression(node) {
+      if (metaURL(node)) replace(node, file.url);
+    },
+    NewExpression(node) {
+      const [path, base] = node.arguments;
+      if (node.callee.name !== 'URL' || !metaURL(base) || typeof path.value !== 'string') return;
+      const asset = new URL(path.value, file.url);
+      if (asset.origin === new URL(file.url).origin && /\.(avif|gif|jpe?g|png|svg|webp|woff2?|mp3|wav|ogg)$/i.test(asset.pathname))
+        collect(asset.href);
+    },
+  });
+  let result = '', offset = 0;
+  for (const [start, end, value] of edits.sort((a, b) => a[0] - b[0])) {
+    result += code.slice(offset, start) + value;
+    offset = end;
+  }
+  return result + code.slice(offset);
+}
+
+async function resources(files, workers, aliases, load) {
+  const media = new Set();
   const result = [];
-  for (const [url, file] of files) {
-    let code;
+  for (const file of files.values()) {
     if (file.kind === 'stylesheet') {
       const tree = css(file.body.toString());
       tree.walk(node => {
@@ -72,23 +132,17 @@ function resources(files) {
         const target = files.get(new URL(value.value, file.url).href);
         if (target) { value.value = dataURI(target); target.inCSS = true; }
       });
-      code = tree.toString();
-    } else if (file.kind === 'script') {
-      code = file.body.toString();
-      const [imports] = parse(code);
-      for (const { n, s, e, d } of imports.reverse()) {
-        if (!n || !/^(?:\.{0,2}\/|https?:)/.test(n)) continue;
-        const target = new URL(n, file.url).href;
-        if (!files.has(target)) continue;
-        files.get(target).module = true;
-        code = code.slice(0, s) + (d < 0 ? target : JSON.stringify(target)) + code.slice(e);
-      }
+      file.code = tree.toString();
+    } else if (file.kind === 'script' || workers.has(file.url)) {
+      file.code = moduleSource(file, files, aliases, key => media.add(key));
     }
-    file.code = code;
   }
+  // The page can request a statically named image long after network idle.
+  await Promise.all([...media].map(key => load(key, 'image').catch(() => {})));
   for (const [url, f] of files) {
     if (f.inCSS && !f.dynamic) continue;
-    result.push([url, f.code ?? dataURI(f), f.module || false]);
+    if (workers.has(url)) result.push([url, await bundleWorker(url, files), 'worker']);
+    else result.push([url, f.code ?? dataURI(f), f.module ? 'module' : null]);
   }
   return result;
 }
@@ -99,7 +153,19 @@ async function capture(url, signal) {
   if (!/^text\/html\b/i.test(pageFile.type)) throw Error('This URL did not return HTML');
   const html = pageFile.body.toString();
   const files = new Map(), pending = new Map(), missing = new Set();
-  await init;
+  async function load(key, kind) {
+    try {
+      if (!pending.has(key)) {
+        if (pending.size >= 256) throw Error('Too many files');
+        pending.set(key, download(key, budget, signal));
+      }
+      const file = await pending.get(key);
+      file.kind ??= kind;
+      if (['fetch', 'xhr'].includes(kind)) file.dynamic = true;
+      files.set(key, file);
+      return file;
+    } catch (e) { missing.add(key); throw e; }
+  }
   // A fresh sandbox and a dead proxy: the only network path is the filtered GET handler below.
   const browser = await chromium.launch({ executablePath: await chromePath(), chromiumSandbox: true,
     args: ['--headless=new', '--use-angle=metal', '--enable-unsafe-webgpu', '--disable-background-timer-throttling',
@@ -111,6 +177,8 @@ async function capture(url, signal) {
     signal.throwIfAborted();
     const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
     const page = await context.newPage();
+    const workers = new Set();
+    page.on('worker', worker => workers.add(worker.url()));
     await context.route('**/*', async route => {
       const req = route.request(), key = req.url(), kind = req.resourceType();
       try {
@@ -119,25 +187,28 @@ async function capture(url, signal) {
           if (key !== pageFile.url || req.frame() !== page.mainFrame()) return await route.abort();
           return await route.fulfill({ contentType: pageFile.type, body: pageFile.body });
         }
-        if (!pending.has(key)) {
-          if (pending.size >= 256) throw Error('Too many files');
-          pending.set(key, download(key, budget, signal));
-        }
-        const file = await pending.get(key);
-        file.kind ??= kind;
-        if (['fetch', 'xhr'].includes(kind)) file.dynamic = true;
-        files.set(key, file);
+        const file = await load(key, kind);
         await route.fulfill({ contentType: file.type, body: file.body, headers: { 'access-control-allow-origin': '*' } });
       } catch {
-        missing.add(key);
         await route.abort().catch(() => {});
       }
     });
     await page.goto(pageFile.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
     signal.throwIfAborted();
+    const aliases = new Map();
+    const base = await page.evaluate(() => document.baseURI);
+    for (const text of await page.locator('script[type="importmap"]').allTextContents()) {
+      try {
+        for (const [name, path] of Object.entries(JSON.parse(text).imports || {})) {
+          if (typeof path === 'string' && !aliases.has(name)) aliases.set(name, new URL(path, base).href);
+        }
+      } catch { /* Invalid import maps are ignored by the browser. */ }
+    }
+    const captured = await resources(files, workers, aliases, load);
+    signal.throwIfAborted();
     if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
-    return { html, url: pageFile.url, files: resources(files), missing: missing.size };
+    return { html, url: pageFile.url, files: captured, missing: missing.size };
   } finally {
     signal.removeEventListener('abort', close);
     await close();

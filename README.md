@@ -41,7 +41,7 @@ node tools/server.mjs
 
 Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Testing installation, set `CHROME_FOR_TESTING` to its executable path.
 
-The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the network goes idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It uses a fresh browser session without your sign-in cookies.
+The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the network goes idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It resolves exact import map aliases, preserves module URLs for relative assets and bundles captured Web Workers with their dependencies. It also collects same-origin media named directly in `new URL(path, import.meta.url)`. Paths calculated from user choices can still need the network. It uses a fresh browser session without your sign-in cookies.
 
 ## Pack a file or folder
 

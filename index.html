@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.0</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.1</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -523,13 +523,28 @@ function clearOutput() {
 }
 
 // Included in a saved page. Resolve constructed paths before Request or Image turns them into file: URLs.
-function replay(base, files) {
+function replay(base, files, workers) {
   const resolve = value => {
     try {
       const key = new URL(value, base).href;
       return Object.hasOwn(files, key) ? files[key] : value;
     } catch { return value; }
   };
+  if (Object.keys(workers).length) {
+    const urls = new Map();
+    window.Worker = new Proxy(Worker, {
+      construct(target, [input, options], ctor) {
+        const key = new URL(input, base).href;
+        if (!Object.hasOwn(workers, key)) return Reflect.construct(target, [input, options], ctor);
+        if (!urls.has(key)) {
+          const blob = new Blob([workers[key]], { type: 'text/javascript' });
+          urls.set(key, URL.createObjectURL(blob));
+        }
+        // Bundled workers have no imports and can run as classic blobs from file://.
+        return Reflect.construct(target, [urls.get(key), { ...options, type: 'classic' }], ctor);
+      }
+    });
+  }
   const get = window.fetch;
   window.fetch = (input, options) => get(input instanceof Request ? input : resolve(input), options);
   window.Request = new Proxy(Request, {
@@ -552,7 +567,7 @@ async function assemble({ html, url, files }) {
   const page = await inlineResources(html, doc => {
     base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || '', url).href;
     doc.querySelectorAll('link[rel=modulepreload], link[rel=preload]').forEach(link => link.remove());
-    const imports = Object.fromEntries(files.filter(([, , module]) => module).map(([key, code]) =>
+    const imports = Object.fromEntries(files.filter(([, , kind]) => kind === 'module').map(([key, code]) =>
       [key, 'data:text/javascript;base64,' + base64(new TextEncoder().encode(code))]));
     if (Object.keys(imports).length) {
       const map = doc.createElement('script');
@@ -566,9 +581,10 @@ async function assemble({ html, url, files }) {
       return resources.get(key);
     };
   });
-  const dynamic = files.filter(([key, data, module]) => !used.has(key) && !module && data.startsWith('data:'));
-  if (!dynamic.length) return page;
-  const args = JSON.stringify([base, Object.fromEntries(dynamic)]).replace(/</g, '\\u003c');
+  const dynamic = files.filter(([key, data, kind]) => !used.has(key) && !kind && data.startsWith('data:'));
+  const workers = files.filter(([, , kind]) => kind === 'worker');
+  if (!dynamic.length && !workers.length) return page;
+  const args = JSON.stringify([base, Object.fromEntries(dynamic), Object.fromEntries(workers)]).replace(/</g, '\\u003c');
   return withShim(page, '(' + replay + ')(...' + args + ');');
 }
 
