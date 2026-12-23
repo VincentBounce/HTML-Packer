@@ -49,6 +49,8 @@ Paste HTML into **Input**, drop files or a folder there, or use **Open files…*
 
 For folders, HTML Packer chooses the shallowest HTML page, preferring `index.html` at the same depth. It inlines linked scripts, stylesheets and media. Use the checkboxes to include extra files that the page requests through `fetch()`. Files beside the page are selected by default except documentation. Subfolders start unchecked and hidden folders are skipped.
 
+In the local edition, **URL** accepts the link of a public claude.ai artifact (`https://claude.ai/artifact/…`) and fetches the artifact itself, not the claude.ai site around it. The online edition cannot: claude.ai blocks other sites from reading these pages.
+
 A page saved from a published claude.ai artifact carries about 45 KB of claude.ai's own runtime. HTML Packer leaves it out of the result and says so next to **Kept**. An artifact that calls claude.ai features, such as its database, loses them outside claude.ai.
 
 ## Packing options
