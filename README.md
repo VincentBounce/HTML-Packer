@@ -6,7 +6,7 @@ Save a web page as an editable HTML file, or pack an HTML project into a single 
 
 ## Fetch a page
 
-1. Paste a public address into **URL** and click **Fetch**. The page appears in **Input**. You can edit it before saving.
+1. Paste a public address into **URL** and click **Fetch**. The page appears in **Input**. You can edit it before saving. Saved files are named after the date, the title and the site, such as `2026-12-24 Small gravity small-gravity.vercel.app.html`. For a claude.ai artifact, the date is its publication date: `2026-12-21 Dusk sim ClaudeArtifact[QALdhnVPGDK2a16B3EFQfK].html`.
 2. Click **Save HTML** to download the current contents of **Input** without compression.
 3. For a smaller copy, click **Compact**, check **Preview**, then click **Download** under **Final HTML**.
 
@@ -49,7 +49,7 @@ Paste HTML into **Input**, drop files or a folder there, or use **Open files…*
 
 For folders, HTML Packer chooses the shallowest HTML page, preferring `index.html` at the same depth. It inlines linked scripts, stylesheets and media. Use the checkboxes to include extra files that the page requests through `fetch()`. Files beside the page are selected by default except documentation. Subfolders start unchecked and hidden folders are skipped.
 
-In the local edition, **URL** accepts the link of a public claude.ai artifact (`https://claude.ai/artifact/…`) and fetches the artifact itself, not the claude.ai site around it. Its files are named after the publication date, the title and the artifact: `2026-12-21 Dusk sim ClaudeArtifact[QALdhnVPGDK2a16B3EFQfK].html`. The online edition cannot: claude.ai blocks other sites from reading these pages.
+In the local edition, **URL** accepts the link of a public claude.ai artifact (`https://claude.ai/artifact/…`) and fetches the artifact itself, not the claude.ai site around it. The online edition cannot: claude.ai blocks other sites from reading these pages.
 
 A page saved from a published claude.ai artifact carries about 45 KB of claude.ai's own runtime. HTML Packer leaves it out of the result and says so next to **Kept**. An artifact that calls claude.ai features, such as its database, loses them outside claude.ai.
 
