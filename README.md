@@ -21,7 +21,6 @@ Click a game title to visit the original page. The links in each row fill in **U
 | [Sky Raiders — Metal Storm HD](https://sky-raiders-metal-storm-hd.vercel.app/) | [Try online](https://vincentbounce.github.io/HTML-Packer/#url=https://sky-raiders-metal-storm-hd.vercel.app/) | [Try locally](http://localhost:8361/#url=https://sky-raiders-metal-storm-hd.vercel.app/) |
 | [Blind Crest](https://blind-crest.zavrenn.workers.dev/) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://blind-crest.zavrenn.workers.dev/) |
 | [Ride or Die](https://tesana.com/game/ride-or-die/play) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://tesana.com/game/ride-or-die/play) |
-| [Squeak Peak](https://opengame.io/@voxvienne/squeak-peak) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://opengame.io/@voxvienne/squeak-peak) |
 
 **Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game.
 
@@ -80,7 +79,7 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 ## Packing limits
 
 - For folder imports, extra files are served through `fetch()` only. CSS `url()` references are left as written. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
-- The URL importer does not capture iframes. When a site shows a game in an iframe, as Squeak Peak's does, the saved file holds the site around the game but not the game.
+- The URL importer does not capture iframes. When a site shows a game in an iframe, the saved file holds the site around the game but not the game.
 - Above 10 MB, the text areas show only the start of a page. Saving, packing, copying and downloading use the whole page.
 - The **Deflate** loader leaves the document open. Scripts that wait for `window.onload` may never start.
 
