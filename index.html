@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.12</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.13</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -229,6 +229,7 @@ async function inlineResources(html, resolve) {
   for (const s of doc.querySelectorAll('script[src]')) {
     const a = await take(s.getAttribute('src'), false, s.type === 'module');
     if (!a) continue;
+    if (a.includes('currentScript')) s.dataset.src = s.getAttribute('src'); // it may ask for its own address
     s.removeAttribute('src');
     s.textContent = a.replace(/<\/(script)/gi, '<\\/$1');
     // an inline classic script ignores defer: run it after parsing, as before
@@ -626,6 +627,16 @@ function replay(base, files, workers) {
     Object.defineProperty(type.prototype, name, { ...property, set(value) { property.set.call(this, change(value)); } });
   };
   for (const type of [HTMLImageElement, HTMLScriptElement, HTMLMediaElement, HTMLSourceElement]) setter(type, 'src', resolve);
+  // Turbopack finds the name of a script in its src, which is now its code
+  const names = new WeakMap(), getAttribute = Element.prototype.getAttribute;
+  const src = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+  Object.defineProperty(HTMLScriptElement.prototype, 'src', { ...src, get() {
+    const name = names.get(this) ?? this.dataset.src;
+    return name === undefined ? src.get.call(this) : original(name);
+  }, set(value) { names.set(this, String(value)); src.set.call(this, value); } });
+  Element.prototype.getAttribute = function(name) {
+    return name === 'src' && this instanceof HTMLScriptElement ? names.get(this) ?? this.dataset.src ?? getAttribute.call(this, name) : getAttribute.call(this, name);
+  };
   setter(HTMLLinkElement, 'href', resolve);
   setter(HTMLVideoElement, 'poster', resolve);
   const setAttribute = Element.prototype.setAttribute;
@@ -712,6 +723,10 @@ async function assemble({ html, url, files }) {
   const dynamic = [...resources].filter(([key, { kind }]) => kind !== 'module' &&
     (!(used.has(key) || kind === 'css') || kind !== 'script' && asked(key)))
     .map(([key, { data, kind }]) => [key, types[kind] ? uri(types[kind], data) : data]);
+  // A module that a script starts with an element, or preloads: some games stop when a preload fails
+  if (code.some(text => /createElement\(\s*["'`]script|modulepreload/.test(text))) {
+    for (const [key, { kind }] of resources) if (kind === 'module') dynamic.push([key, 'data:text/javascript,' + encodeURIComponent('import ' + JSON.stringify(key))]);
+  }
   const workers = files.filter(([, , kind]) => kind === 'worker');
   if (!dynamic.length && !workers.length && !code.some(text => text.includes('packerURL'))) return page;
   const args = JSON.stringify([base, Object.fromEntries(dynamic), Object.fromEntries(workers)]).replace(/</g, '\\u003c');

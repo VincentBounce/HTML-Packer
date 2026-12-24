@@ -94,7 +94,7 @@ async function bundleWorker(entry, files) {
   return outputFiles[0].text;
 }
 
-const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css)(?:\?[\w=&.-]*)?$/i;
+const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+(?:(?<=\b(?:draco|basis)[\w-]*)\.js|\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css|dat|gba|gbc|nes))(?:\?[\w=&.-]*)?$/i;
 const isJS = file => file.kind === 'script' || file.worker;
 
 // Classic scripts can use syntax forbidden in modules.
@@ -117,8 +117,9 @@ function target(name, from, aliases) {
 
 const constant = node => node?.type === 'Literal' && typeof node.value === 'string' ? node.value :
   node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : undefined;
-const isMetaURL = node => node?.type === 'MemberExpression' && node.object.type === 'MetaProperty' &&
-  (node.computed ? node.property.value : node.property.name) === 'url';
+const isMeta = (node, name) => node?.type === 'MemberExpression' && node.object.type === 'MetaProperty' &&
+  (node.computed ? node.property.value : node.property.name) === name;
+const isMetaURL = node => isMeta(node, 'url');
 
 // The folder in "data/" + name, root + "data/" + name or `data/${name}`
 const folder = node => {
@@ -173,6 +174,7 @@ function moduleSource(file, files, aliases) {
     ImportDeclaration: link, ExportNamedDeclaration: link, ExportAllDeclaration: link, ImportExpression: link,
     MemberExpression(node) {
       if (isMetaURL(node)) edits.push([node.start, node.end, JSON.stringify(file.url)]);
+      if (isMeta(node, 'resolve')) edits.push([node.start, node.end, '(u=>new URL(u,' + JSON.stringify(file.url) + ').href)']);
     },
   });
   let result = '', offset = 0;
@@ -212,13 +214,12 @@ async function complete({ inline, styles, media, base }, files, aliases, extra) 
     }
   };
   const scan = file => {
-    if (scanned.has(file)) return [];
+    if (scanned.has(file) || file.kind !== 'stylesheet' && !isJS(file)) return [];
     scanned.add(file);
     if (file.kind === 'stylesheet') {
       cssURLs(file.body.toString(), file.url, url => { if (!/\.(?:woff2?|ttf|otf|eot)\b/i.test(url)) assets.set(url, [url]); });
       return [];
     }
-    if (!isJS(file)) return [];
     const { modules, workers, assets: names, folders } = references(file, aliases);
     // A path in a script is relative to the page, or to the script itself when a bundler wrote it.
     for (const name of names) {
@@ -234,6 +235,8 @@ async function complete({ inline, styles, media, base }, files, aliases, extra) 
     while (wanted.length) {
       const loaded = await Promise.all(wanted.map(([url, role]) => extra(url, 'script').then(file => {
         if (role === 'worker') file.worker = true;
+        // The page may have preloaded it, which does not tell that it is a script
+        file.kind = 'script';
         return file;
       }, () => null)));
       wanted = loaded.filter(Boolean).flatMap(scan);

@@ -42,7 +42,7 @@ Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Tes
 
 The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the page has requested nothing for 4 seconds (30 seconds at most), with limits of 512 resources, 128 MiB and 120 seconds. It uses a fresh browser session without your sign-in cookies.
 
-Games often load more after a click, so the server then reads the captured code and downloads what it names: imported modules, Web Workers, pictures in stylesheets, and media and data files whose path is written in a script, including `"data/" + name`. The saved page embeds all of it and answers the requests of its scripts from there. Paths calculated in other ways can still need the network. If a game has its own address for play, such as `…/?play`, fetch that one.
+Games often load more after a click, so the server then reads the captured code and downloads what it names: imported modules, Web Workers, pictures in stylesheets, and media and data files whose path is written in a script, including `"data/" + name`. The saved page embeds all of it and answers the requests of its scripts from there. Paths calculated in other ways can still need the network. If a game has its own address for play, such as `…/?play`, fetch that one. The same goes for a page that only shows the game in a frame, such as those of patch.gg: fetch the address of the frame.
 
 ## Pack a file or folder
 
