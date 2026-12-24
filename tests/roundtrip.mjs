@@ -41,7 +41,7 @@ function snapshot() {
 }
 
 async function render(page, url, title) {
-  // the deflate loader never calls document.close(), so "load" may never come: wait for the written title
+  // the deflate loader writes the page after its own first load: wait for the written title
   await page.goto(url, { waitUntil: 'commit' });
   await page.waitForFunction(t => document.title === t && document.body, title, { timeout: 15000 });
   await page.waitForTimeout(300);
@@ -101,6 +101,15 @@ for (const name of examples) {
   rows.push({ name, raw: bytes(src), min: bytes(out.min), deflate: bytes(out.deflate), roadroller: bytes(out.roadroller),
               kept: ui.status.replace(/.*Kept: /, ''), html: bytes(ui.html), uri: bytes(ui.uri) });
 }
+// module scripts and the load event must run in a deflated page
+const late = await toolPage.evaluate(() => packDeflate('<!doctype html><title>late</title><script type=module>document.title+=" module"</script><script>onload=()=>document.title+=" load"</script>'));
+fs.writeFileSync(path.join(tmp, 'late.html'), late);
+const latePage = await ctx.newPage();
+await latePage.goto(pathToFileURL(path.join(tmp, 'late.html')).href, { waitUntil: 'commit' });
+const lateOk = await latePage.waitForFunction(() => document.title === 'late module load', null, { timeout: 5000 }).then(() => true, () => false);
+if (!lateOk) failed++;
+console.log((lateOk ? 'ok  ' : 'FAIL') + ' module scripts and load event run');
+
 // the block claude.ai adds to a served artifact must leave no trace in the result
 const plain = fs.readFileSync(path.join(root, 'examples', 'canvas.html'), 'utf8');
 const served = plain.replace('<head>', '<head><!-- frame-runtime --><script>window.__FRAME = 1;\n</script><!-- /frame-runtime -->');

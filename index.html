@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.6</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.7</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -195,10 +195,35 @@ function withShim(html, shim) {
 // claude.ai adds its own runtime (about 45 KB) to the artifacts it serves, between these two comments; it only works there
 const withoutClaudeRuntime = html => html.replace(/<!-- frame-runtime -->.*?<!-- \/frame-runtime -->/s, '');
 
+// CSS written in the page itself: its url() are relative to the page
+async function inlineUrls(css, take) {
+  let out = '', end = 0;
+  for (const m of css.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)/gi)) {
+    const a = await take(m[1] ?? m[2] ?? m[3], true);
+    if (!a) continue;
+    out += css.slice(end, m.index) + 'url(' + a + ')';
+    end = m.index + m[0].length;
+  }
+  return out + css.slice(end);
+}
+
+// Only the sizes we have are kept: the browser must not choose one that is missing
+async function inlineSrcset(srcset, take) {
+  const found = [];
+  for (const [, url, descriptor = ''] of srcset.matchAll(/([^\s,]\S*[^\s,]|[^\s,])(\s+[^\s,]+)?\s*(?:,|$)/g)) {
+    const a = /^data:/i.test(url) ? url : await take(url, true);
+    if (a) found.push(a + descriptor);
+  }
+  return found.join(', ') || srcset;
+}
+
 // Folder and URL imports share the same HTML transformations.
 async function inlineResources(html, resolve) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const take = resolve(doc);
+  for (const s of doc.querySelectorAll('style')) s.textContent = await inlineUrls(s.textContent, take);
+  for (const e of doc.querySelectorAll('[style*="url("]')) e.setAttribute('style', await inlineUrls(e.getAttribute('style'), take));
+  for (const e of doc.querySelectorAll('img[srcset], source[srcset]')) e.srcset = await inlineSrcset(e.srcset, take);
   for (const s of doc.querySelectorAll('script[src]')) {
     const a = await take(s.getAttribute('src'));
     if (!a) continue;
@@ -280,9 +305,10 @@ async function deflate64(blob) {
   return base64(new Uint8Array(await new Response(stream).arrayBuffer()));
 }
 
+// Without document.close() the page never finishes loading: its module and deferred scripts and its load event would never run
 async function packDeflate(html) {
-  return '<script>(async()=>document.write(await new Response((await fetch("data:;base64,' + await deflate64(new Blob([html])) +
-    '")).body.pipeThrough(new DecompressionStream("deflate-raw"))).text()))()</' + 'script>';
+  return '<script>(async d=>{d.write(await new Response((await fetch("data:;base64,' + await deflate64(new Blob([html])) +
+    '")).body.pipeThrough(new DecompressionStream("deflate-raw"))).text());d.close()})(document)</' + 'script>';
 }
 
 // With files for the fetch shim, deflate carries them as raw bytes (not base64 inside the base64), in a stream of
@@ -294,9 +320,9 @@ async function packDeflateFiles(html, served) {
   let at = 0;
   for (const k of served) { const b = assets.get(k).bytes; files[k] = [mime(k), at, at += b.length]; parts.push(b); }
   const page = withShim(html, fetchShim(files, true));
-  return '<script>(async()=>{let i=async s=>new Response((await fetch("data:;base64,"+s)).body.pipeThrough(new DecompressionStream("deflate-raw")));' +
+  return '<script>(async d=>{let i=async s=>new Response((await fetch("data:;base64,"+s)).body.pipeThrough(new DecompressionStream("deflate-raw")));' +
     'B=new Uint8Array(await(await i("' + await deflate64(new Blob(parts)) + '")).arrayBuffer());' +
-    'document.write(await(await i("' + await deflate64(new Blob([page])) + '")).text())})()</' + 'script>';
+    'd.write(await(await i("' + await deflate64(new Blob([page])) + '")).text());d.close()})(document)</' + 'script>';
 }
 
 // Let the HTML parser select executable scripts, skipping data blocks and event attributes.

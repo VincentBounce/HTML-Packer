@@ -179,7 +179,9 @@ async function capture(url, signal) {
     const page = await context.newPage();
     const workers = new Set();
     page.on('worker', worker => workers.add(worker.url()));
+    let lastRequest = Date.now();
     await context.route('**/*', async route => {
+      lastRequest = Date.now();
       const req = route.request(), key = req.url(), kind = req.resourceType();
       try {
         if (req.method() !== 'GET') return await route.abort();
@@ -194,7 +196,13 @@ async function capture(url, signal) {
       }
     });
     await page.goto(pageFile.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+    // Games pause for seconds between batches while they decode, so half a second of quiet (networkidle) is not the end
+    const limit = Date.now() + 30000;
+    while (Date.now() < Math.min(limit, lastRequest + 4000)) {
+      signal.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    await Promise.allSettled(pending.values());
     signal.throwIfAborted();
     const aliases = new Map();
     const base = await page.evaluate(() => document.baseURI);

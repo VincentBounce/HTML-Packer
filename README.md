@@ -20,9 +20,9 @@ Click a game title to visit the original page. The links in each row fill in **U
 |---|---|---|
 | [Sky Raiders — Metal Storm HD](https://sky-raiders-metal-storm-hd.vercel.app/) | [Try online](https://vincentbounce.github.io/HTML-Packer/#url=https://sky-raiders-metal-storm-hd.vercel.app/) | [Try locally](http://localhost:8361/#url=https://sky-raiders-metal-storm-hd.vercel.app/) |
 | [Blind Crest](https://blind-crest.zavrenn.workers.dev/) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://blind-crest.zavrenn.workers.dev/) |
-| [Ride or Die](https://tesana.com/game/ride-or-die/play) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://tesana.com/game/ride-or-die/play) |
+| [Ride or Die](https://tesana.com/game/ride-or-die/play) | HTML only, incomplete | [Try locally](http://localhost:8361/#url=https://play.tesana.ai/game-20261217-1645730e/2c59802b7038/index.html) |
 
-**Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game.
+**Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game. **Ride or Die** runs in a frame on its page, so its link fetches the frame's own address, which may change when the game is updated.
 
 The table reflects the sites’ cross-origin headers when checked. A successful **Fetch** does not guarantee offline play. A page may embed a game in a separate frame, load more files after a click or depend on a live server.
 
@@ -40,7 +40,7 @@ node tools/server.mjs
 
 Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Testing installation, set `CHROME_FOR_TESTING` to its executable path.
 
-The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the network goes idle, with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It resolves exact import map aliases, preserves module URLs for relative assets and bundles captured Web Workers with their dependencies. It also collects same-origin media named directly in `new URL(path, import.meta.url)`. Paths calculated from user choices can still need the network. It uses a fresh browser session without your sign-in cookies.
+The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the page has requested nothing for 4 seconds (30 seconds at most), with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It resolves exact import map aliases, preserves module URLs for relative assets and bundles captured Web Workers with their dependencies. It also collects same-origin media named directly in `new URL(path, import.meta.url)`. Paths calculated from user choices can still need the network. It uses a fresh browser session without your sign-in cookies.
 
 ## Pack a file or folder
 
@@ -70,18 +70,18 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 | Example | Raw | Kept | Final HTML |
 |---|---:|---|---:|
 | [simple.html](examples/simple.html) | 974 B | minified only | 730 B |
-| [canvas.html](examples/canvas.html) | 6,251 B | deflate | 2,024 B |
-| [styled.html](examples/styled.html) | 1,522 B | deflate | 984 B |
-| [q1k3/](examples/q1k3) (folder: `index.html`, `l`, `m`) | 18,240 B | deflate | 18,591 B |
+| [canvas.html](examples/canvas.html) | 6,251 B | deflate | 2,037 B |
+| [styled.html](examples/styled.html) | 1,522 B | deflate | 997 B |
+| [q1k3/](examples/q1k3) (folder: `index.html`, `l`, `m`) | 18,240 B | deflate | 18,602 B |
 
 [Q1K3](https://github.com/phoboslab/q1k3) is Dominic Szablewski's Quake demake for js13kGames 2021 (MIT, see [its license](examples/q1k3/LICENSE.md)). Its page fetches its maps (`l`) and models (`m`), so it needs a server; [q1k3-packed.html](examples/q1k3-packed.html) is the same game in one file that runs from `file://`. It is about the size of the three files together: the game is already Roadroller-packed, and a page has to carry its compressed bytes as base64 (+33 %), where js13kGames measures a binary ZIP (13.3 KB).
 
 ## Packing limits
 
-- For folder imports, extra files are served through `fetch()` only. CSS `url()` references are left as written. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
+- For folder imports, extra files are served through `fetch()` only. `url()` references in linked stylesheets are left as written; those in the page's own CSS go inside. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
 - The URL importer does not capture iframes. When a site shows a game in an iframe, the saved file holds the site around the game but not the game.
 - Above 10 MB, the text areas show only the start of a page. Saving, packing, copying and downloading use the whole page.
-- The **Deflate** loader leaves the document open. Scripts that wait for `window.onload` may never start.
+- Images that a script places through CSS, such as `style.backgroundImage`, are not replayed from the capture.
 
 ## Tests
 
