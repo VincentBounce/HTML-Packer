@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.8</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.9</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -645,7 +645,7 @@ function artifactPage(url) {
   return 'https://' + hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') + '.frame.claudeusercontent.com/_f/current/';
 }
 
-// "2026-12-24 Small gravity small-gravity.vercel.app.html": the day, the title and the shortest form of the address.
+// "2026-12-24 Small gravity - small-gravity.vercel.app.html": the day, the title and the shortest form of the address.
 // The day is the publication of a claude.ai artifact's version (its Unix time is in the address it is served from), else
 // today: sites give no reliable date. File names refuse "/", so "／" stands for it; other refused characters are left out.
 function pageName(link, servedFrom, html) {
@@ -656,7 +656,7 @@ function pageName(link, servedFrom, html) {
   try { path = decodeURIComponent(path); } catch { /* a stray % stays as it is */ }
   const clean = text => text.replace(/\//g, '／').replace(/[\\:*?"<>|\s]+/g, ' ').trim();
   const title = clean(new DOMParser().parseFromString(html, 'text/html').title);
-  return [day, title, clean(hostname.replace(/^www\./, '') + path) + '.html'].filter(Boolean).join(' ');
+  return [day, title && title + ' -', clean(hostname.replace(/^www\./, '') + path) + '.html'].filter(Boolean).join(' ');
 }
 
 async function readURL(url, signal) {
