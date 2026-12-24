@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.11</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.12</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -97,7 +97,7 @@
       <div class="row">
         <span class="label">Final HTML</span>
         <button id="copyHtml" disabled>Copy</button>
-        <button id="download" disabled>Download</button>
+        <button id="download" class="primary" disabled>Download</button>
       </div>
       <textarea id="outHtml" readonly spellcheck="false"></textarea>
     </div>
@@ -754,11 +754,18 @@ async function readURL(url, signal) {
   return { html: await response.text(), url: response.url, files: [] };
 }
 
-function cancelImport() {
+// The blue button is the next step: Save HTML once the page is here, Fetch until then and for another address
+function markFetched(done) {
+  $('fetch').classList.toggle('primary', !done);
+  $('save').classList.toggle('primary', done);
+}
+
+function cancelImport(keepFetched) {
   importing?.abort();
   importing = null;
   $('fetch').disabled = false;
   $('importNote').textContent = '';
+  markFetched(!!keepFetched);
 }
 
 function prefillURL() {
@@ -767,7 +774,7 @@ function prefillURL() {
 }
 window.addEventListener('hashchange', prefillURL);
 prefillURL();
-$('url').oninput = cancelImport;
+$('url').oninput = () => cancelImport();
 $('import').onsubmit = async event => {
   event.preventDefault();
   const note = $('importNote');
@@ -795,6 +802,7 @@ $('import').onsubmit = async event => {
     setStatus('');
     setText('src', html);
     updateCompact();
+    markFetched(true);
     note.textContent = size(bytes(html)) + (localCapture ? ' · ' + result.files.length + ' startup files' +
       (result.missing ? ' · ' + result.missing + ' unavailable' : '') : ' · HTML only, external files stay online');
   } catch (e) {
@@ -889,7 +897,7 @@ $('openDir').onclick = () => $('dir').click();
 $('file').onchange = e => loadFiles(pickedFiles(e.target));
 $('dir').onchange = e => loadFiles(pickedFiles(e.target));
 $('run').onclick = run;
-src.oninput = () => { whole.delete('src'); cancelImport(); updateCompact(); };
+src.oninput = () => { whole.delete('src'); cancelImport($('save').classList.contains('primary') && src.value.trim()); updateCompact(); };
 options.forEach(input => input.onchange = updateCompact);
 updateCompact();
 
