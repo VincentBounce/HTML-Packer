@@ -20,9 +20,9 @@ Click a game title to visit the original page. The links in each row fill in **U
 |---|---|---|
 | [Sky Raiders — Metal Storm HD](https://sky-raiders-metal-storm-hd.vercel.app/) | [Try online](https://vincentbounce.github.io/HTML-Packer/#url=https://sky-raiders-metal-storm-hd.vercel.app/) | [Try locally](http://localhost:8361/#url=https://sky-raiders-metal-storm-hd.vercel.app/) |
 | [Blind Crest](https://blind-crest.zavrenn.workers.dev/) | Blocked by CORS | [Try locally](http://localhost:8361/#url=https://blind-crest.zavrenn.workers.dev/) |
-| [Ride or Die](https://tesana.com/game/ride-or-die/play) | HTML only, incomplete | [Try locally](http://localhost:8361/#url=https://play.tesana.ai/game-20261217-1645730e/2c59802b7038/index.html) |
+| [Ride or Die](https://tesana.com/game/ride-or-die/play) | HTML only, incomplete | [Try locally](http://localhost:8361/#url=https://play.tesana.ai/game-20261217-1645730e/) |
 
-**Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game. **Ride or Die** runs in a frame on its page, so its link fetches the frame's own address, which may change when the game is updated.
+**Sky Raiders** is a good first example. The game already fits in a single HTML file. **Blind Crest** loads textures as it starts, so it illustrates why capturing the initial HTML alone can miss parts of a game. **Ride or Die** runs in a frame on its page, so its link fetches the game's own address, which leads to its current version.
 
 The table reflects the sites’ cross-origin headers when checked. A successful **Fetch** does not guarantee offline play. A page may embed a game in a separate frame, load more files after a click or depend on a live server.
 
