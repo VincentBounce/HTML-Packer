@@ -40,7 +40,9 @@ node tools/server.mjs
 
 Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Testing installation, set `CHROME_FOR_TESTING` to its executable path.
 
-The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the page has requested nothing for 4 seconds (30 seconds at most), with limits of 256 resources, 128 MiB and 60 seconds. It embeds scripts, stylesheets and media and replays common image and data requests. It resolves exact import map aliases, preserves module URLs for relative assets and bundles captured Web Workers with their dependencies. It also collects same-origin media named directly in `new URL(path, import.meta.url)`. Paths calculated from user choices can still need the network. It uses a fresh browser session without your sign-in cookies.
+The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the page has requested nothing for 4 seconds (30 seconds at most), with limits of 512 resources, 128 MiB and 120 seconds. It uses a fresh browser session without your sign-in cookies.
+
+Games often load more after a click, so the server then reads the captured code and downloads what it names: imported modules, Web Workers, pictures in stylesheets, and media and data files whose path is written in a script, including `"data/" + name`. The saved page embeds all of it and answers the requests of its scripts from there. Paths calculated in other ways can still need the network. If a game has its own address for play, such as `…/?play`, fetch that one.
 
 ## Pack a file or folder
 
@@ -81,7 +83,8 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 - For folder imports, extra files are served through `fetch()` only. `url()` references in linked stylesheets are left as written; those in the page's own CSS go inside. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
 - The URL importer does not capture iframes. When a site shows a game in an iframe, the saved file holds the site around the game but not the game.
 - Above 10 MB, the text areas show only the start of a page. Saving, packing, copying and downloading use the whole page.
-- Images that a script places through CSS, such as `style.backgroundImage`, are not replayed from the capture.
+- Requests that a Web Worker makes are not answered from the capture. A game that needs its server, for an account or a shared world, does not start offline.
+- A saved page drops the site's content security policy, which would refuse the embedded scripts.
 
 ## Tests
 

@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.10</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.11</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -221,11 +221,13 @@ async function inlineSrcset(srcset, take) {
 async function inlineResources(html, resolve) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const take = resolve(doc);
+  // A content security policy written for the site refuses the scripts that are now inside the page
+  doc.querySelectorAll('meta[http-equiv="content-security-policy" i]').forEach(meta => meta.remove());
   for (const s of doc.querySelectorAll('style')) s.textContent = await inlineUrls(s.textContent, take);
   for (const e of doc.querySelectorAll('[style*="url("]')) e.setAttribute('style', await inlineUrls(e.getAttribute('style'), take));
   for (const e of doc.querySelectorAll('img[srcset], source[srcset]')) e.srcset = await inlineSrcset(e.srcset, take);
   for (const s of doc.querySelectorAll('script[src]')) {
-    const a = await take(s.getAttribute('src'));
+    const a = await take(s.getAttribute('src'), false, s.type === 'module');
     if (!a) continue;
     s.removeAttribute('src');
     s.textContent = a.replace(/<\/(script)/gi, '<\\/$1');
@@ -245,6 +247,7 @@ async function inlineResources(html, resolve) {
     const a = await take(m.getAttribute(attr), true);
     if (a) m.setAttribute(attr, a);
   }
+  for (const v of doc.querySelectorAll('video[poster]')) v.poster = await take(v.getAttribute('poster'), true) || v.getAttribute('poster');
   const doctype = doc.doctype ? '<!DOCTYPE ' + doc.doctype.name + '>' : '';
   return doctype + doc.documentElement.outerHTML;
 }
@@ -568,19 +571,35 @@ function clearOutput() {
   $('qr').hidden = true;
 }
 
-// Included in a saved page. Resolve constructed paths before Request or Image turns them into file: URLs.
+// Included in a saved page. Hands out the captured files wherever a script asks for one, before the browser
+// turns the address into a file: URL.
 function replay(base, files, workers) {
+  // The address on the original site. Scripts also build addresses from location, which is now the saved file's.
+  const original = (value, from = base) => {
+    let url = new URL(value, from);
+    if (url.protocol === 'file:') {
+      const folder = new URL('.', location.href).href;
+      url = new URL(url.href.startsWith(folder) ? url.href.slice(folder.length) : url.pathname + url.search, base);
+    }
+    url.hash = '';
+    return url.href;
+  };
   const resolve = value => {
     try {
-      const key = new URL(value, base).href;
-      return Object.hasOwn(files, key) ? files[key] : value;
+      const key = original(value);
+      return [key, key.replace(/\?.*/, '')].map(k => Object.hasOwn(files, k) && files[k]).find(Boolean) || value;
     } catch { return value; }
+  };
+  // import(address computed at runtime); bare names are left to the import map
+  window.packerURL = (value, from) => {
+    try { return /^(\.{0,2}\/|\w+:)/.test(value) ? original(value, from) : value; } catch { return value; }
   };
   if (Object.keys(workers).length) {
     const urls = new Map();
     window.Worker = new Proxy(Worker, {
       construct(target, [input, options], ctor) {
-        const key = new URL(input, base).href;
+        let key;
+        try { key = original(input); } catch { /* not an address: the browser reports it */ }
         if (!Object.hasOwn(workers, key)) return Reflect.construct(target, [input, options], ctor);
         if (!urls.has(key)) {
           const blob = new Blob([workers[key]], { type: 'text/javascript' });
@@ -593,43 +612,108 @@ function replay(base, files, workers) {
   }
   const get = window.fetch;
   window.fetch = (input, options) => get(input instanceof Request ? input : resolve(input), options);
-  window.Request = new Proxy(Request, {
-    construct(target, [input, options], ctor) {
-      return Reflect.construct(target, [input instanceof target ? input : resolve(input), options], ctor);
+  const first = target => new Proxy(target, {
+    construct(target, [input, ...rest], ctor) {
+      return Reflect.construct(target, input === undefined ? [] : [input instanceof Request ? input : resolve(input), ...rest], ctor);
     }
   });
-  const image = HTMLImageElement.prototype, src = Object.getOwnPropertyDescriptor(image, 'src');
-  Object.defineProperty(image, 'src', { ...src, set(value) { src.set.call(this, resolve(value)); } });
+  window.Request = first(Request);
+  window.Audio = first(Audio);
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url, ...args) { return open.call(this, method, resolve(url), ...args); };
+  const setter = (type, name, change) => {
+    const property = Object.getOwnPropertyDescriptor(type.prototype, name);
+    Object.defineProperty(type.prototype, name, { ...property, set(value) { property.set.call(this, change(value)); } });
+  };
+  for (const type of [HTMLImageElement, HTMLScriptElement, HTMLMediaElement, HTMLSourceElement]) setter(type, 'src', resolve);
+  setter(HTMLLinkElement, 'href', resolve);
+  setter(HTMLVideoElement, 'poster', resolve);
+  const setAttribute = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function(name, value) {
+    setAttribute.call(this, name, /^(src|href|poster)$/i.test(name) && !(this instanceof HTMLAnchorElement) ? resolve(value) : value);
+  };
+  // A link to the page itself, such as "./?play", stays in the saved file
+  addEventListener('click', ({ target }) => {
+    const link = target instanceof Element && target.closest('a[href]'), href = link && link.getAttribute('href');
+    if (!href || href.startsWith('#') || location.protocol !== 'file:') return;
+    try {
+      const to = new URL(original(href)), page = new URL(base);
+      if (to.origin + to.pathname === page.origin + page.pathname) link.href = location.pathname + to.search + link.hash;
+    } catch { /* not an address */ }
+  }, true);
+  // Markup written by a script
+  const markup = (html, change = resolve) => typeof html !== 'string' ? html :
+    html.replace(/(\s(?:src|poster)\s*=\s*|url\(\s*)(["']?)([^"'\s<>()]+)\2/gi, (all, before, quote, value) => {
+      const found = change(value);
+      return found === value ? all : before + quote + found + quote;
+    });
+  setter(Element, 'innerHTML', html => markup(html));
+  window.FontFace = new Proxy(FontFace, {
+    construct(target, [family, source, ...rest], ctor) { return Reflect.construct(target, [family, markup(source), ...rest], ctor); }
+  });
+  // Pictures placed with element.style, whose properties have no setter to replace. Blob addresses keep the attribute
+  // short: it is read again each time the page moves the element.
+  const blobs = new Map();
+  const short = value => {
+    const found = resolve(value);
+    if (found === value) return value;
+    if (!blobs.has(found)) {
+      const [, type, data] = found.match(/^data:([^;,]*);base64,(.*)$/s);
+      blobs.set(found, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt())], { type })));
+    }
+    return blobs.get(found);
+  };
+  new MutationObserver(records => {
+    for (const { type, target, addedNodes } of records) {
+      const elements = type === 'attributes' ? [target] :
+        [...addedNodes].flatMap(node => node instanceof Element ? [node, ...node.querySelectorAll('[style*="url("]')] : []);
+      for (const element of elements) {
+        const style = element.getAttribute('style');
+        if (!style || !style.includes('url(')) continue;
+        const changed = markup(style, short);
+        if (changed !== style) setAttribute.call(element, 'style', changed);
+      }
+    }
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
+  const insert = Element.prototype.insertAdjacentHTML;
+  Element.prototype.insertAdjacentHTML = function(where, html) { insert.call(this, where, markup(html)); };
 }
 
 // Skip DOM serialization when no other files were loaded.
 async function assemble({ html, url, files }) {
   if (!files.length) return html;
-  const resources = new Map(files.map(([key, data]) => [key, data]));
-  const used = new Set();
-  let base;
-  const page = await inlineResources(html, doc => {
+  const resources = new Map(files.filter(([, , kind]) => kind !== 'worker').map(([key, data, kind]) => [key, { data, kind }]));
+  const used = new Set(), encoder = new TextEncoder();
+  const uri = (type, text) => 'data:' + type + ';base64,' + base64(encoder.encode(text));
+  let base, doc;
+  const page = await inlineResources(html, parsed => {
+    doc = parsed;
     base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || '', url).href;
     doc.querySelectorAll('link[rel=modulepreload], link[rel=preload]').forEach(link => link.remove());
-    const imports = Object.fromEntries(files.filter(([, , kind]) => kind === 'module').map(([key, code]) =>
-      [key, 'data:text/javascript;base64,' + base64(new TextEncoder().encode(code))]));
+    const imports = Object.fromEntries(files.filter(([, , kind]) => kind === 'module').map(([key, code]) => [key, uri('text/javascript', code)]));
     if (Object.keys(imports).length) {
       const map = doc.createElement('script');
       map.type = 'importmap';
       map.textContent = JSON.stringify({ imports }).replace(/</g, '\\u003c');
       doc.head.prepend(map);
     }
-    return ref => {
-      const key = new URL(ref, base).href;
+    return (ref, media, module) => {
+      const key = URL.parse(ref, base)?.href, file = resources.get(key);
+      if (!file) return;
       used.add(key);
-      return resources.get(key);
+      // Other modules import this one too: a second copy would run the program twice
+      return module && file.kind === 'module' ? 'import ' + JSON.stringify(key) + ';' : file.data;
     };
   });
-  const dynamic = files.filter(([key, data, kind]) => !used.has(key) && !kind && data.startsWith('data:'));
+  // A file already written in the page is stored again only if some script could ask for it: it would spell its extension
+  const code = [...doc.scripts].filter(s => s.type !== 'importmap').map(s => s.textContent).concat(files.filter(([, , kind]) => kind === 'module' || kind === 'script').map(([, text]) => text));
+  const asked = key => { const [ext] = key.match(/\.\w+(?=\?|$)/) || []; return ext && code.some(text => text.includes(ext)); };
+  const types = { script: 'text/javascript', style: 'text/css' };
+  const dynamic = [...resources].filter(([key, { kind }]) => kind !== 'module' &&
+    (!(used.has(key) || kind === 'css') || kind !== 'script' && asked(key)))
+    .map(([key, { data, kind }]) => [key, types[kind] ? uri(types[kind], data) : data]);
   const workers = files.filter(([, , kind]) => kind === 'worker');
-  if (!dynamic.length && !workers.length) return page;
+  if (!dynamic.length && !workers.length && !code.some(text => text.includes('packerURL'))) return page;
   const args = JSON.stringify([base, Object.fromEntries(dynamic), Object.fromEntries(workers)]).replace(/</g, '\\u003c');
   return withShim(page, '(' + replay + ')(...' + args + ');');
 }

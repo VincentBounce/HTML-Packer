@@ -5,6 +5,7 @@ import { lookup } from 'node:dns/promises';
 import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join } from 'node:path';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import ipaddr from 'ipaddr.js';
 import { chromium } from 'playwright-core';
 import css from 'postcss-value-parser';
@@ -28,7 +29,8 @@ async function chromePath() {
 
 // Pin each connection to the public address we checked, including after redirects.
 // Never forward cookies, credentials or headers supplied by the page.
-async function download(url, budget, signal, redirects = 0) {
+// An optional file that does not fit is left out and takes nothing from the budget.
+async function download(url, budget, signal, optional = false, redirects = 0) {
   const u = new URL(url);
   u.hash = '';
   if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.port || redirects > 8)
@@ -43,17 +45,30 @@ async function download(url, budget, signal, redirects = 0) {
   const { statusCode, headers } = response;
   if (statusCode >= 300 && statusCode < 400 && headers.location) {
     response.destroy();
-    return download(new URL(headers.location, u), budget, signal, redirects + 1);
+    return download(new URL(headers.location, u), budget, signal, optional, redirects + 1);
   }
-  if (statusCode !== 200 || (headers['content-encoding'] && headers['content-encoding'] !== 'identity')) {
+  // Some servers compress whatever the request says
+  const encoding = headers['content-encoding'] || 'identity';
+  const decoder = { br: createBrotliDecompress, gzip: createGunzip, deflate: createInflate }[encoding]?.();
+  if (statusCode !== 200 || (!decoder && encoding !== 'identity')) {
     response.destroy();
     throw Error('Cannot read ' + u.hostname + ' (HTTP ' + statusCode + ')');
   }
   const chunks = [];
-  for await (const chunk of response) {
-    budget.bytes -= chunk.length;
-    if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
-    chunks.push(chunk);
+  let size = 0;
+  try {
+    if (optional && headers['content-length'] > budget.bytes) throw Error('No room left');
+    // The limit applies to the decoded size
+    for await (const chunk of decoder ? response.on('error', e => decoder.destroy(e)).pipe(decoder) : response) {
+      size += chunk.length;
+      budget.bytes -= chunk.length;
+      if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
+      chunks.push(chunk);
+    }
+  } catch (e) {
+    response.destroy();
+    if (optional) budget.bytes += size;
+    throw e;
   }
   return { url: u.href, body: Buffer.concat(chunks), type: headers['content-type'] || 'application/octet-stream' };
 }
@@ -69,8 +84,8 @@ async function bundleWorker(entry, files) {
       name: 'capture',
       setup(api) {
         api.onResolve({ filter: /.*/ }, ({ path }) => {
-          if (!files.has(path)) throw Error('Missing worker dependency: ' + path);
-          return { path, namespace: 'capture' };
+          // A part we could not get fails when the worker asks for it, not the whole capture.
+          return files.has(path) ? { path, namespace: 'capture' } : { path, external: true };
         });
         api.onLoad({ filter: /.*/, namespace: 'capture' }, ({ path }) => ({ contents: files.get(path).code }));
       },
@@ -79,72 +94,189 @@ async function bundleWorker(entry, files) {
   return outputFiles[0].text;
 }
 
+const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css)(?:\?[\w=&.-]*)?$/i;
+const isJS = file => file.kind === 'script' || file.worker;
+
+// Classic scripts can use syntax forbidden in modules.
+function syntax(file) {
+  if (file.tree !== undefined) return file.tree;
+  const options = { ecmaVersion: 'latest', allowHashBang: true };
+  for (const sourceType of ['module', 'script']) {
+    try { return file.tree = parse(file.body.toString(), { ...options, sourceType }); } catch { /* try the next one */ }
+  }
+  return file.tree = null;
+}
+
+// Exact import map names first, then the longest folder prefix ("three/addons/").
+function target(name, from, aliases) {
+  if (aliases.has(name)) return aliases.get(name);
+  const prefix = [...aliases.keys()].filter(key => key.endsWith('/') && name.startsWith(key)).sort((a, b) => b.length - a.length)[0];
+  if (prefix) return URL.parse(name.slice(prefix.length), aliases.get(prefix))?.href;
+  return /^(?:\.{0,2}\/|https?:)/.test(name) ? URL.parse(name, from)?.href : undefined;
+}
+
+const constant = node => node?.type === 'Literal' && typeof node.value === 'string' ? node.value :
+  node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : undefined;
+const isMetaURL = node => node?.type === 'MemberExpression' && node.object.type === 'MetaProperty' &&
+  (node.computed ? node.property.value : node.property.name) === 'url';
+
+// The folder in "data/" + name, root + "data/" + name or `data/${name}`
+const folder = node => {
+  const text = node.type === 'BinaryExpression' ? folder(node.right) : node.type === 'TemplateElement' ? node.value.cooked : constant(node);
+  return /^[\w./-]*\w\/$/.test(text) ? text : undefined;
+};
+
+// What a script names: modules it imports, workers it starts, files, and the folders it adds before a file name.
+function references(file, aliases) {
+  const found = { modules: new Set(), workers: new Set(), assets: new Set(), folders: new Set() };
+  const tree = syntax(file);
+  if (!tree) return found;
+  file.esm = tree.body.some(node => /^(Import|Export)/.test(node.type));
+  const link = ({ source }) => {
+    const name = constant(source), url = name !== undefined && target(name, file.url, aliases);
+    if (url) found.modules.add(url);
+  };
+  const text = node => { const value = constant(node); if (value?.length < 300 && ASSET.test(value)) found.assets.add(value); };
+  const before = node => { const path = folder(node); if (path) found.folders.add(path); };
+  simple(tree, {
+    ImportDeclaration: link, ExportNamedDeclaration: link, ExportAllDeclaration: link, ImportExpression: link,
+    Literal: text,
+    TemplateLiteral(node) { text(node); node.quasis.slice(0, -1).forEach(before); },
+    BinaryExpression({ operator, left, right }) { if (operator === '+' && constant(right) === undefined) before(left); },
+    NewExpression({ callee, arguments: [path, base] }) {
+      const name = constant(path);
+      if (callee.name === 'URL' && isMetaURL(base) && /\.m?js$/.test(name)) found.workers.add(URL.parse(name, file.url)?.href);
+    },
+  });
+  return found;
+}
+
 // Resolve specifiers before moving modules into data URLs. The original URL is
 // also the base for new URL(relativePath, import.meta.url) at runtime.
-function moduleSource(file, files, aliases, collect) {
-  const code = file.body.toString();
-  let tree;
-  try { tree = parse(code, { ecmaVersion: 'latest', sourceType: 'module' }); }
-  catch { return code; } // Classic scripts can use syntax forbidden in modules.
+function moduleSource(file, files, aliases) {
+  const code = file.body.toString(), tree = syntax(file);
+  if (!tree) return code;
   const edits = [];
-  const replace = (node, value) => edits.push([node.start, node.end, JSON.stringify(value)]);
-  function link({ source }) {
-    const name = source?.value;
-    if (typeof name !== 'string') return;
-    const target = aliases.get(name) ?? (/^(?:\.{0,2}\/|https?:)/.test(name) && new URL(name, file.url).href);
-    if (!files.has(target)) return;
-    files.get(target).module = true;
-    replace(source, target);
-  }
-  const metaURL = node => node?.object?.type === 'MetaProperty' && node.object.meta.name === 'import' &&
-    (node.computed ? node.property.value : node.property.name) === 'url';
+  const link = ({ type, source }) => {
+    const name = constant(source);
+    // An address computed at runtime: the saved page looks it up (see replay in index.html).
+    if (type === 'ImportExpression' && name === undefined) {
+      edits.push([source.start, source.start, '(globalThis.packerURL||(u=>u))('], [source.end, source.end, ',' + JSON.stringify(file.url) + ')']);
+      return;
+    }
+    const url = name !== undefined && target(name, file.url, aliases);
+    if (!files.has(url)) return;
+    files.get(url).module = true;
+    edits.push([source.start, source.end, JSON.stringify(url)]);
+  };
   simple(tree, {
     ImportDeclaration: link, ExportNamedDeclaration: link, ExportAllDeclaration: link, ImportExpression: link,
     MemberExpression(node) {
-      if (metaURL(node)) replace(node, file.url);
-    },
-    NewExpression(node) {
-      const [path, base] = node.arguments;
-      if (node.callee.name !== 'URL' || !metaURL(base) || typeof path.value !== 'string') return;
-      const asset = new URL(path.value, file.url);
-      if (asset.origin === new URL(file.url).origin && /\.(avif|gif|jpe?g|png|svg|webp|woff2?|mp3|wav|ogg)$/i.test(asset.pathname))
-        collect(asset.href);
+      if (isMetaURL(node)) edits.push([node.start, node.end, JSON.stringify(file.url)]);
     },
   });
   let result = '', offset = 0;
-  for (const [start, end, value] of edits.sort((a, b) => a[0] - b[0])) {
+  for (const [start, end, value] of edits.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
     result += code.slice(offset, start) + value;
     offset = end;
   }
   return result + code.slice(offset);
 }
 
-async function resources(files, workers, aliases, load) {
-  const media = new Set();
+// url() of a stylesheet, except fonts: the page asked for the ones it uses, and a family can have a hundred files.
+function cssURLs(text, from, visit) {
+  const tree = css(text);
+  tree.walk(node => {
+    const value = node.type === 'function' && node.value.toLowerCase() === 'url' && node.nodes[0];
+    const url = value && !/^(?:#|data:)/i.test(value.value) && URL.parse(value.value, from)?.href;
+    if (url) visit(url, value);
+  });
+  return tree.toString();
+}
+
+// Scripts written in the page, as files: [whole match, opening tag, file]
+const SCRIPT = /(<script\b(?![^>]*\ssrc\s*=)[^>]*>)([\s\S]*?)(<\/script\s*>)/gi;
+const pageScripts = (html, url) => [...html.matchAll(SCRIPT)]
+  .filter(([, tag]) => /^(?:module|(?:text|application)\/javascript)?$/i.test(tag.match(/\stype\s*=\s*["']?([^"'\s>]*)/i)?.[1] ?? ''))
+  .map(([, , code]) => ({ url, body: code, kind: 'script' }));
+
+// Games load much of their code and media after a click, which a capture never sees. Follow what the code names,
+// modules first: without one of them the page stops, while a missing picture often goes unnoticed.
+async function complete({ inline, styles, media, base }, files, aliases, extra) {
+  const assets = new Map(media.map(url => [url, [url]])), scanned = new Set(), split = [];
+  const places = (path, file) => [...new Set([base, file.url].map(from => URL.parse(path, from)?.href).filter(Boolean))];
+  const first = async urls => {
+    for (const url of urls) {
+      const kind = /\.css(?:\?|$)/i.test(url) ? 'stylesheet' : 'asset';
+      try { return await extra(url, kind, true); } catch { /* a guess: try the next one */ }
+    }
+  };
+  const scan = file => {
+    if (scanned.has(file)) return [];
+    scanned.add(file);
+    if (file.kind === 'stylesheet') {
+      cssURLs(file.body.toString(), file.url, url => { if (!/\.(?:woff2?|ttf|otf|eot)\b/i.test(url)) assets.set(url, [url]); });
+      return [];
+    }
+    if (!isJS(file)) return [];
+    const { modules, workers, assets: names, folders } = references(file, aliases);
+    // A path in a script is relative to the page, or to the script itself when a bundler wrote it.
+    for (const name of names) {
+      const urls = places(name, file);
+      if (!urls.some(url => files.has(url))) assets.set(urls.join(' '), urls);
+    }
+    const bare = [...names].filter(name => !name.includes('/'));
+    if (bare.length && folders.size) split.push({ file, bare, folders: [...folders].slice(0, 32) });
+    return [...[...modules].map(url => [url, 'module']), ...[...workers].map(url => [url, 'worker'])];
+  };
+  for (const text of styles) cssURLs(text, base, url => { if (!/\.(?:woff2?|ttf|otf|eot)\b/i.test(url)) assets.set(url, [url]); });
+  const follow = async wanted => {
+    while (wanted.length) {
+      const loaded = await Promise.all(wanted.map(([url, role]) => extra(url, 'script').then(file => {
+        if (role === 'worker') file.worker = true;
+        return file;
+      }, () => null)));
+      wanted = loaded.filter(Boolean).flatMap(scan);
+    }
+  };
+  await follow([...inline, ...files.values()].flatMap(scan));
+  // Stylesheets name pictures in turn, hence the second round
+  for (let round = 0; round < 2; round++) {
+    const wanted = [...assets.values()];
+    assets.clear();
+    (await Promise.all(wanted.map(first))).filter(Boolean).forEach(scan);
+  }
+  // "data/" + name, with the names elsewhere in the script. Three names at most look for their folder among those of
+  // the script; the other names then try the folders found.
+  await Promise.all(split.map(async ({ file, bare, folders }) => {
+    const names = bare.filter(name => !places(name, file).some(url => files.has(url)));
+    const found = new Set();
+    for (const name of names.slice(0, 3)) {
+      const hits = await Promise.all(folders.map(async folder => await first(places(folder + name, file)) && folder));
+      hits.filter(Boolean).forEach(folder => found.add(folder));
+    }
+    await Promise.all(names.slice(3).map(name => first([...found].flatMap(folder => places(folder + name, file)))));
+  }));
+}
+
+async function resources(html, inline, entries, files, aliases) {
   const result = [];
   for (const file of files.values()) {
     if (file.kind === 'stylesheet') {
-      const tree = css(file.body.toString());
-      tree.walk(node => {
-        if (node.type !== 'function' || node.value.toLowerCase() !== 'url') return;
-        const value = node.nodes[0];
-        if (!value || value.value.startsWith('#')) return;
-        const target = files.get(new URL(value.value, file.url).href);
-        if (target) { value.value = dataURI(target); target.inCSS = true; }
+      file.code = cssURLs(file.body.toString(), file.url, (url, value) => {
+        const asset = files.get(url);
+        if (asset) { value.value = dataURI(asset); asset.inCSS = true; }
       });
-      file.code = tree.toString();
-    } else if (file.kind === 'script' || workers.has(file.url)) {
-      file.code = moduleSource(file, files, aliases, key => media.add(key));
-    }
+    } else if (isJS(file)) file.code = moduleSource(file, files, aliases);
   }
-  // The page can request a statically named image long after network idle.
-  await Promise.all([...media].map(key => load(key, 'image').catch(() => {})));
-  for (const [url, f] of files) {
-    if (f.inCSS && !f.dynamic) continue;
-    if (workers.has(url)) result.push([url, await bundleWorker(url, files), 'worker']);
-    else result.push([url, f.code ?? dataURI(f), f.module ? 'module' : null]);
+  const sources = new Map(inline.map(file => [file.body, moduleSource(file, files, aliases)]));
+  for (const [url, file] of files) {
+    if (file.worker) result.push([url, await bundleWorker(url, files), 'worker']);
+    if (file.kind === 'script') result.push([url, file.code, file.module || (file.esm && !entries.includes(url)) ? 'module' : 'script']);
+    else if (file.kind === 'stylesheet') result.push([url, file.code, 'style']);
+    else if (!file.worker) result.push([url, dataURI(file), file.inCSS && !file.dynamic ? 'css' : null]);
   }
-  return result;
+  return { files: result, html: html.replace(SCRIPT, (all, tag, code, end) => sources.has(code) ? tag + sources.get(code) + end : all) };
 }
 
 async function capture(url, signal) {
@@ -156,7 +288,7 @@ async function capture(url, signal) {
   async function load(key, kind) {
     try {
       if (!pending.has(key)) {
-        if (pending.size >= 256) throw Error('Too many files');
+        if (pending.size >= 512) throw Error('Too many files');
         pending.set(key, download(key, budget, signal));
       }
       const file = await pending.get(key);
@@ -166,6 +298,28 @@ async function capture(url, signal) {
       return file;
     } catch (e) { missing.add(key); throw e; }
   }
+  // Files the page has not requested, 16 at a time. A guess can be wrong: many sites answer it with a page.
+  const queue = [];
+  let running = 0;
+  async function extra(url, kind, guess = false) {
+    const { href: key } = Object.assign(new URL(url), { hash: '' });
+    if (files.has(key)) return files.get(key);
+    if (running >= 16) await new Promise(resolve => queue.push(resolve));
+    running++;
+    try {
+      if (files.has(key)) return files.get(key);
+      if (files.size >= 512) throw Error('Too many files');
+      const file = await download(key, budget, late, true);
+      if (/^text\/html\b/i.test(file.type)) throw Error('Not a file');
+      files.set(key, Object.assign(file, { kind }));
+      missing.delete(key);
+      return file;
+    } catch (e) {
+      if (!guess) missing.add(key);
+      throw e;
+    } finally { running--; queue.shift()?.(); }
+  }
+  let late; // ends the search for more files before the capture itself runs out of time
   // A fresh sandbox and a dead proxy: the only network path is the filtered GET handler below.
   const browser = await chromium.launch({ executablePath: await chromePath(), chromiumSandbox: true,
     args: ['--headless=new', '--use-angle=metal', '--enable-unsafe-webgpu', '--disable-background-timer-throttling',
@@ -179,14 +333,17 @@ async function capture(url, signal) {
     const page = await context.newPage();
     const workers = new Set();
     page.on('worker', worker => workers.add(worker.url()));
-    let lastRequest = Date.now();
+    let lastRequest = Date.now(), opened = false;
     await context.route('**/*', async route => {
       lastRequest = Date.now();
       const req = route.request(), key = req.url(), kind = req.resourceType();
       try {
         if (req.method() !== 'GET') return await route.abort();
         if (kind === 'document') {
-          if (key !== pageFile.url || req.frame() !== page.mainFrame()) return await route.abort();
+          if (req.frame() !== page.mainFrame()) return await route.abort();
+          // "No content" keeps the page in place when it tries to go elsewhere or to reload; an error would replace it
+          if (key !== pageFile.url || opened) return await route.fulfill({ status: 204 });
+          opened = true;
           return await route.fulfill({ contentType: pageFile.type, body: pageFile.body });
         }
         const file = await load(key, kind);
@@ -204,19 +361,33 @@ async function capture(url, signal) {
     }
     await Promise.allSettled(pending.values());
     signal.throwIfAborted();
-    const aliases = new Map();
-    const base = await page.evaluate(() => document.baseURI);
-    for (const text of await page.locator('script[type="importmap"]').allTextContents()) {
+    if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
+    for (const url of workers) if (files.has(url)) files.get(url).worker = true;
+    // The page as it was sent, not as its scripts changed it
+    const { entries, maps, ...named } = await page.evaluate(([html, url]) => {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || '', url).href;
+      const urls = (selector, attr) => [...doc.querySelectorAll(selector)].map(e => URL.parse(e.getAttribute(attr), base)?.href).filter(url => /^https?:/.test(url));
+      return {
+        base,
+        maps: [...doc.querySelectorAll('script[type=importmap]')].map(e => e.textContent),
+        entries: urls('script[src]', 'src'),
+        styles: [...doc.querySelectorAll('style')].map(e => e.textContent).concat([...doc.querySelectorAll('[style*="url("]')].map(e => e.getAttribute('style'))),
+        media: [...urls('img[src], audio[src], video[src], source[src]', 'src'), ...urls('video[poster]', 'poster')],
+      };
+    }, [html, pageFile.url]);
+    const { base } = named, inline = pageScripts(html, base), aliases = new Map();
+    for (const text of maps) {
       try {
         for (const [name, path] of Object.entries(JSON.parse(text).imports || {})) {
           if (typeof path === 'string' && !aliases.has(name)) aliases.set(name, new URL(path, base).href);
         }
       } catch { /* Invalid import maps are ignored by the browser. */ }
     }
-    const captured = await resources(files, workers, aliases, load);
+    late = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
+    await complete({ inline, ...named }, files, aliases, extra);
     signal.throwIfAborted();
-    if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
-    return { html, url: pageFile.url, files: captured, missing: missing.size };
+    return { ...await resources(html, inline, entries, files, aliases), url: pageFile.url, missing: missing.size };
   } finally {
     signal.removeEventListener('abort', close);
     await close();
@@ -242,7 +413,7 @@ http.createServer(async (req, res) => {
         body += chunk;
         if (body.length > 8192) return fail(413, 'URL too long');
       }
-      const result = await capture(JSON.parse(body).url, AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]));
+      const result = await capture(JSON.parse(body).url, AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(result));
     } catch (e) { fail(400, e.message); }
