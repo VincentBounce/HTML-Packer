@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.7</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.8</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -645,14 +645,18 @@ function artifactPage(url) {
   return 'https://' + hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-') + '.frame.claudeusercontent.com/_f/current/';
 }
 
-// "2026-12-21 Dusk sim ClaudeArtifact[<id>].html", or the host for other pages: "2026-12-24 Small gravity small-gravity.vercel.app.html".
-// The day is the artifact version's publication (its Unix time is in the address it is served from), else today: sites
-// give no reliable date. Characters that file names refuse are left out of the title.
+// "2026-12-24 Small gravity small-gravity.vercel.app.html": the day, the title and the shortest form of the address.
+// The day is the publication of a claude.ai artifact's version (its Unix time is in the address it is served from), else
+// today: sites give no reliable date. File names refuse "/", so "／" stands for it; other refused characters are left out.
 function pageName(link, servedFrom, html) {
   const id = artifactId(link), time = id && servedFrom.match(/\/_f\/(\d{10})-/)?.[1];
   const day = (time ? new Date(time * 1000) : new Date()).toLocaleDateString('sv'); // Swedish dates are YYYY-MM-DD
-  const title = new DOMParser().parseFromString(html, 'text/html').title.replace(/[\\/:*?"<>|\s]+/g, ' ').trim();
-  return [day, title, (id ? 'ClaudeArtifact[' + id + ']' : new URL(servedFrom).hostname) + '.html'].filter(Boolean).join(' ');
+  const { hostname, pathname } = new URL(id ? link : servedFrom);
+  let path = pathname.replace(/\/(index\.html?)?$/i, '').replace(/\.html?$/i, '');
+  try { path = decodeURIComponent(path); } catch { /* a stray % stays as it is */ }
+  const clean = text => text.replace(/\//g, '／').replace(/[\\:*?"<>|\s]+/g, ' ').trim();
+  const title = clean(new DOMParser().parseFromString(html, 'text/html').title);
+  return [day, title, clean(hostname.replace(/^www\./, '') + path) + '.html'].filter(Boolean).join(' ');
 }
 
 async function readURL(url, signal) {
