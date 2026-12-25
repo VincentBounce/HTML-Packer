@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.15</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.16</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -754,38 +754,57 @@ function dayOf(text = '') {
   return day > '1990' && Date.parse(day) < Date.now() + 864e5 ? day : '';
 }
 
-// The page's own day: its publication, else its last update, else today.
-function pageDay(link, { url, modified }, doc) {
+// The page's own days, '' when unknown: { created, updated }, and its version number
+async function pageFacts(link, { url, modified }, doc, signal) {
   const metas = (...names) => names.map(name => doc.querySelector(`meta[property="${name}"], meta[name="${name}" i], meta[itemprop="${name}"]`)?.content);
   // The page's own items only: the reviews or comments they hold have their own dates
   const items = [...doc.querySelectorAll('script[type="application/ld+json"]')].flatMap(script => {
     try { return [JSON.parse(script.textContent)].flat().flatMap(item => [item, item?.['@graph'], item?.mainEntity].flat()); } catch { return []; }
   });
   const listed = key => items.map(item => item?.[key]).filter(value => typeof value === 'string');
-  const version = artifactId(link) && url.match(/\/_f\/(\d{10})-/)?.[1]; // The Unix time of a claude.ai artifact's version
-  return [
-    version && new Date(version * 1000).toISOString(),
-    ...metas('article:published_time', 'datePublished', 'date', 'citation_online_date', 'dc.date', 'citation_publication_date'),
+  const day = texts => texts.map(text => dayOf(text || undefined)).find(Boolean) || '';
+  const { hostname, pathname } = new URL(link);
+  const published = artifactId(link) && url.match(/\/_f\/(\d{10})-/)?.[1]; // The Unix time of a claude.ai artifact's current version
+  const created = day([
+    ...listed('dateCreated'),
+    ...metas('dateCreated', 'article:published_time', 'datePublished', 'date', 'citation_online_date', 'dc.date', 'citation_publication_date'),
     ...listed('datePublished'),
     doc.querySelector('time[datetime]')?.getAttribute('datetime'),
-    new URL(link).pathname.match(/(?<!\d)20\d\d([/-]?)(0[1-9]|1[0-2])\1(0[1-9]|[12]\d|3[01])(?!\d)/)?.[0].replace(/^(\d{4})\D?(\d\d)\D?/, '$1-$2-'),
+    pathname.match(/(?<!\d)20\d\d([/-]?)(0[1-9]|1[0-2])\1(0[1-9]|[12]\d|3[01])(?!\d)/)?.[0].replace(/^(\d{4})\D?(\d\d)\D?/, '$1-$2-'),
+  ]) || dayOf(await repositoryTime(hostname, pathname, signal));
+  const updated = day([
     ...metas('article:modified_time', 'og:updated_time', 'dateModified'),
     ...listed('dateModified'),
+    published && new Date(published * 1000).toISOString(),
     Date.parse(modified) && new Date(modified).toISOString(),
-  ].map(text => dayOf(text || undefined)).find(Boolean) || new Date().toLocaleDateString('sv');
+  ]);
+  doc.querySelectorAll('script, style, noscript, template').forEach(e => e.remove());
+  const version = [...metas('version', 'softwareVersion'), ...listed('softwareVersion'), doc.body.textContent.match(/\bv(?:ersion )?\d+(\.\d+)+\b/i)?.[0]]
+    .map(text => text?.match(/\d+(\.\d+)*/)?.[0]).find(Boolean);
+  return { created, updated, version };
 }
 
-// "2026-12-24 Small gravity - small-gravity.vercel.app.html": the day, the title and the shortest form of the address
-// that was asked for (a redirect often adds a build number to it).
+// The creation of the GitHub repository that <owner>.github.io/<repository>/ shows. A deeper page may be younger.
+async function repositoryTime(hostname, pathname, signal) {
+  const [, owner] = hostname.match(/^([\w-]+)\.github\.io$/) || [], [, name = hostname] = pathname.match(/^\/(?:([\w.-]+)\/?)?$/) || [, null];
+  if (!owner || !name) return;
+  try { return (await (await fetch(`https://api.github.com/repos/${owner}/${name}`, { signal })).json()).created_at; } catch { /* the name does without it */ }
+}
+
+// "2026-12-10 Small gravity - small-gravity.vercel.app 2026-12-24 updated.html": the day the page was created (else
+// updated, else today), its title, the shortest form of the address that was asked for (a redirect often adds a build
+// number to it), then the day it was updated, else its version ("v1.2").
 // File names refuse "/", so "／" stands for it; other refused characters are left out.
-function pageName(link, served, html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html'), day = pageDay(link, served, doc);
+async function pageName(link, served, html, signal) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const { created, updated, version } = await pageFacts(link, served, doc, signal);
   const { hostname, pathname } = new URL(link);
   let path = pathname.replace(/\/(index\.html?)?$/i, '').replace(/\.html?$/i, '');
   try { path = decodeURIComponent(path); } catch { /* a stray % stays as it is */ }
   const clean = text => text.replace(/\//g, '／').replace(/[\\:*?"<>|\s]+/g, ' ').trim();
   const title = clean(doc.title);
-  return [day, title && title + ' -', clean(hostname.replace(/^www\./, '') + path) + '.html'].filter(Boolean).join(' ');
+  return [created || updated || new Date().toLocaleDateString('sv'), title && title + ' -', clean(hostname.replace(/^www\./, '') + path),
+    updated ? updated + ' updated' : version && 'v' + version].filter(Boolean).join(' ') + '.html';
 }
 
 async function readURL(url, signal) {
@@ -836,8 +855,9 @@ $('import').onsubmit = async event => {
   try {
     const result = await readURL(artifactPage(url.href), signal);
     const html = await assemble(result);
+    const name = await pageName(url.href, result, html, signal);
     if (signal.aborted) return;
-    fileName = pageName(url.href, result, html);
+    fileName = name;
     ++runId;
     stopWorker();
     busy = false;

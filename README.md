@@ -6,7 +6,7 @@ Save a web page as an editable HTML file, or pack an HTML project into a single 
 
 ## Fetch a page
 
-1. Paste a public address into **URL** and click **Fetch**. The page appears in **Input**. You can edit it before saving. Saved files are named after the date, the title and the shortest form of the address, with `／` in place of `/`, such as `2026-12-24 Small gravity - small-gravity.vercel.app.html`. The date is the page’s own: its publication (written in the page or its address, or the version of a claude.ai artifact), otherwise its last update (written in the page or given by the server), otherwise the day you fetch it. Many sites give no date.
+1. Paste a public address into **URL** and click **Fetch**. The page appears in **Input**. You can edit it before saving. Saved files are named after the date the page was created, its title, the shortest form of its address, with `／` in place of `/`, and the date it was updated: `2026-05-04 My game - example.com／game 2026-12-24 updated.html`. Without an update date, the name ends with the page’s version number, such as `v1.2`, if it shows one. The dates come from the page, its address, its server or, for the front page of a GitHub Pages project, its repository. Without a creation date, the name starts with the update date, or with the day you fetch the page if the site gives neither.
 2. Click **Save HTML** to download the current contents of **Input** without compression.
 3. For a smaller copy, click **Compact**, check **Preview**, then click **Download** under **Final HTML**.
 
