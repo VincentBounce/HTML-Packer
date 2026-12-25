@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.14</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.15</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -754,8 +754,7 @@ function dayOf(text = '') {
   return day > '1990' && Date.parse(day) < Date.now() + 864e5 ? day : '';
 }
 
-// The page's own day: its publication, else its last update, else today. A server that gives the time of the request as
-// Last-Modified, as some do, gives today too.
+// The page's own day: its publication, else its last update, else today.
 function pageDay(link, { url, modified }, doc) {
   const metas = (...names) => names.map(name => doc.querySelector(`meta[property="${name}"], meta[name="${name}" i], meta[itemprop="${name}"]`)?.content);
   // The page's own items only: the reviews or comments they hold have their own dates
@@ -796,7 +795,9 @@ async function readURL(url, signal) {
   if (!response.ok) throw Error(localCapture ? await response.text() : 'HTTP ' + response.status);
   if (localCapture) return response.json();
   if (!/^text\/html\b/i.test(response.headers.get('content-type'))) throw Error('This URL did not return HTML');
-  return { html: await response.text(), url: response.url, modified: response.headers.get('last-modified'), files: [] };
+  // Vercel gives the time its cache read the page; the headers that would show it (Date, Age) are hidden from scripts
+  const modified = /\.vercel\.app$/.test(new URL(response.url).hostname) ? null : response.headers.get('last-modified');
+  return { html: await response.text(), url: response.url, modified, files: [] };
 }
 
 // The blue button is the next step: Save HTML once the page is here, Fetch until then and for another address

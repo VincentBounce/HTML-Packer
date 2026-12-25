@@ -70,7 +70,10 @@ async function download(url, budget, signal, optional = false, redirects = 0) {
     if (optional) budget.bytes += size;
     throw e;
   }
-  return { url: u.href, body: Buffer.concat(chunks), type: headers['content-type'] || 'application/octet-stream', modified: headers['last-modified'] };
+  // Some hosts (Vercel) give as Last-Modified the time their cache read the page: that is Date minus Age
+  const modified = headers['last-modified'], read = Date.parse(headers.date) - 1000 * (headers.age || 0);
+  return { url: u.href, body: Buffer.concat(chunks), type: headers['content-type'] || 'application/octet-stream',
+    modified: read - Date.parse(modified) > 60000 ? modified : undefined };
 }
 
 const dataURI = file => 'data:' + file.type.split(';')[0] + ';base64,' + file.body.toString('base64');
