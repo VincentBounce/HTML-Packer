@@ -97,7 +97,9 @@ async function bundleWorker(entry, files) {
   return outputFiles[0].text;
 }
 
-const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+(?:(?<=\b(?:draco|basis)[\w-]*)\.js|\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css|dat|gba|gbc|nes))(?:\?[\w=&.-]*)?$/i;
+const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+(?:(?<=\b(?:draco|basis)[\w-]*)\.js|\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css|dat|gba|gbc|nes)(?:\.(?:gz|br))?)(?:\?[\w=&.-]*)?$/i;
+// Engines have formats of their own ("./song.krw"): a path in a folder can end in any extension, except a page's or a script's
+const OTHER = /^(?:\.{0,2}\/)?(?:[\w@%~+.,-]+\/)*(?<=\/)[\w@%~+,-][\w@%~+.,-]*\.(?!(?:[cm]?[jt]sx?|html?|php|map|md)$)(?=\w*[a-z])\w{2,8}$/i;
 const isJS = file => file.kind === 'script' || file.worker;
 
 // Classic scripts can use syntax forbidden in modules.
@@ -130,9 +132,12 @@ const folder = node => {
   return /^[\w./-]*\w\/$/.test(text) ? text : undefined;
 };
 
-// What a script names: modules it imports, workers it starts, files, and the folders it adds before a file name.
+// "level" + n + ".json" or `level${n}.json`, as ["level", ".json"]
+const numbered = (before, after) => /^[\w./-]*[\w-]$/.test(before) && /^[\w-]*\.\w+$/.test(after) && ASSET.test('x' + after) && [before, after];
+
+// What a script names: modules it imports, workers it starts, files, files with a number, and the folders it adds before a file name.
 function references(file, aliases) {
-  const found = { modules: new Set(), workers: new Set(), assets: new Set(), folders: new Set() };
+  const found = { modules: new Set(), workers: new Set(), assets: new Set(), folders: new Set(), series: [] };
   const tree = syntax(file);
   if (!tree) return found;
   file.esm = tree.body.some(node => /^(Import|Export)/.test(node.type));
@@ -140,13 +145,22 @@ function references(file, aliases) {
     const name = constant(source), url = name !== undefined && target(name, file.url, aliases);
     if (url) found.modules.add(url);
   };
-  const text = node => { const value = constant(node); if (value?.length < 300 && ASSET.test(value)) found.assets.add(value); };
+  const text = node => { const value = constant(node); if (value?.length < 300 && (ASSET.test(value) || OTHER.test(value))) found.assets.add(value); };
+  const series = (...parts) => { const names = numbered(...parts); if (names) found.series.push(names); };
   const before = node => { const path = folder(node); if (path) found.folders.add(path); };
   simple(tree, {
     ImportDeclaration: link, ExportNamedDeclaration: link, ExportAllDeclaration: link, ImportExpression: link,
     Literal: text,
-    TemplateLiteral(node) { text(node); node.quasis.slice(0, -1).forEach(before); },
-    BinaryExpression({ operator, left, right }) { if (operator === '+' && constant(right) === undefined) before(left); },
+    TemplateLiteral(node) {
+      text(node);
+      node.quasis.slice(0, -1).forEach(before);
+      if (node.expressions.length === 1) series(...node.quasis.map(part => part.value.cooked));
+    },
+    BinaryExpression({ operator, left, right }) {
+      if (operator !== '+') return;
+      if (constant(right) === undefined) before(left);
+      else if (left.type === 'BinaryExpression' && left.operator === '+') series(constant(left.left), constant(right));
+    },
     NewExpression({ callee, arguments: [path, base] }) {
       const name = constant(path);
       if (callee.name === 'URL' && isMetaURL(base) && /\.m?js$/.test(name)) found.workers.add(URL.parse(name, file.url)?.href);
@@ -208,7 +222,7 @@ const pageScripts = (html, url) => [...html.matchAll(SCRIPT)]
 // Games load much of their code and media after a click, which a capture never sees. Follow what the code names,
 // modules first: without one of them the page stops, while a missing picture often goes unnoticed.
 async function complete({ inline, styles, media, base }, files, aliases, extra) {
-  const assets = new Map(media.map(url => [url, [url]])), scanned = new Set(), split = [];
+  const assets = new Map(media.map(url => [url, [url]])), scanned = new Set(), split = [], series = [];
   const places = (path, file) => [...new Set([base, file.url].map(from => URL.parse(path, from)?.href).filter(Boolean))];
   const first = async urls => {
     for (const url of urls) {
@@ -223,12 +237,13 @@ async function complete({ inline, styles, media, base }, files, aliases, extra) 
       cssURLs(file.body.toString(), file.url, url => { if (!/\.(?:woff2?|ttf|otf|eot)\b/i.test(url)) assets.set(url, [url]); });
       return [];
     }
-    const { modules, workers, assets: names, folders } = references(file, aliases);
+    const { modules, workers, assets: names, folders, series: numbers } = references(file, aliases);
     // A path in a script is relative to the page, or to the script itself when a bundler wrote it.
     for (const name of names) {
       const urls = places(name, file);
       if (!urls.some(url => files.has(url))) assets.set(urls.join(' '), urls);
     }
+    series.push(...numbers.slice(0, 32).map(parts => ({ file, parts })));
     const bare = [...names].filter(name => !name.includes('/'));
     if (bare.length && folders.size) split.push({ file, bare, folders: [...folders].slice(0, 32) });
     return [...[...modules].map(url => [url, 'module']), ...[...workers].map(url => [url, 'worker'])];
@@ -252,6 +267,12 @@ async function complete({ inline, styles, media, base }, files, aliases, extra) 
     assets.clear();
     (await Promise.all(wanted.map(first))).filter(Boolean).forEach(scan);
   }
+  // The numbers follow each other from 0 or 1
+  await Promise.all(series.map(async ({ file, parts: [before, after] }) => {
+    const get = n => first(places(before + n + after, file));
+    const start = await Promise.all([get(0), get(1)]);
+    for (let n = 2; start[1] && n < 64 && await get(n);) n++;
+  }));
   // "data/" + name, with the names elsewhere in the script. Three names at most look for their folder among those of
   // the script; the other names then try the folders found.
   await Promise.all(split.map(async ({ file, bare, folders }) => {
@@ -285,17 +306,38 @@ async function resources(html, inline, entries, files, aliases) {
   return { files: result, html: html.replace(SCRIPT, (all, tag, code, end) => sources.has(code) ? tag + sources.get(code) + end : all) };
 }
 
+// A button that starts the game, or the middle of the page when a game draws its own
+const START = /^\W*(?:play|start|begin|enter|launch|ride|drive|race|dive|new game|continue|click|tap|solo|go|jouer|commencer)\b/i;
+async function clickStart(page) {
+  const point = await page.evaluate(([source, flags]) => {
+    const start = new RegExp(source, flags);
+    const visible = element => {
+      const { x, y, width, height } = element.getBoundingClientRect(), at = [x + width / 2, y + height / 2];
+      const top = width && height && document.elementFromPoint(...at);
+      return top && (element.contains(top) || top.contains(element)) && at;
+    };
+    const buttons = [...document.querySelectorAll('button, a, [role=button], input[type=button], input[type=submit]')];
+    for (const e of buttons) if (!e.disabled && start.test(e.innerText || e.value || e.ariaLabel || '') && visible(e)) return visible(e);
+    return document.querySelector('canvas') && [innerWidth / 2, innerHeight / 2];
+  }, [START.source, START.flags]);
+  if (!point) return false;
+  await page.mouse.click(...point);
+  await page.keyboard.press('Enter');
+  return true;
+}
+
 async function capture(url, signal) {
   const budget = { bytes: 128 * 1024 ** 2 };
   const pageFile = await download(url, budget, signal);
   if (!/^text\/html\b/i.test(pageFile.type)) throw Error('This URL did not return HTML');
   const html = pageFile.body.toString();
   const files = new Map(), pending = new Map(), missing = new Set();
+  let started = false; // what the game loads after the click is kept if it fits
   async function load(key, kind) {
     try {
       if (!pending.has(key)) {
         if (pending.size >= 512) throw Error('Too many files');
-        pending.set(key, download(key, budget, signal));
+        pending.set(key, download(key, budget, signal, started));
       }
       const file = await pending.get(key);
       file.kind ??= kind;
@@ -360,14 +402,28 @@ async function capture(url, signal) {
     });
     await page.goto(pageFile.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     // Games pause for seconds between batches while they decode, so half a second of quiet (networkidle) is not the end
-    const limit = Date.now() + 30000;
-    while (Date.now() < Math.min(limit, lastRequest + 4000)) {
-      signal.throwIfAborted();
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
+    const quiet = async time => {
+      const limit = Date.now() + time;
+      while (Date.now() < Math.min(limit, lastRequest + 4000)) {
+        signal.throwIfAborted();
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    };
+    await quiet(30000);
     await Promise.allSettled(pending.values());
     signal.throwIfAborted();
     if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
+    // Start the game, then the level or the mode it proposes. A page too busy to answer keeps what it has loaded.
+    started = true;
+    const busy = new Promise(resolve => setTimeout(resolve, 25000));
+    await Promise.race([busy, (async () => {
+      for (let click = 0; click < 2 && await clickStart(page); click++) {
+        lastRequest = Date.now();
+        await quiet(12000);
+      }
+    })().catch(() => {})]);
+    await Promise.race([Promise.allSettled(pending.values()), busy]);
+    signal.throwIfAborted();
     for (const url of workers) if (files.has(url)) files.get(url).worker = true;
     // The page as it was sent, not as its scripts changed it
     const { entries, maps, ...named } = await page.evaluate(([html, url]) => {
