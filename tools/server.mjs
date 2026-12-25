@@ -70,7 +70,7 @@ async function download(url, budget, signal, optional = false, redirects = 0) {
     if (optional) budget.bytes += size;
     throw e;
   }
-  return { url: u.href, body: Buffer.concat(chunks), type: headers['content-type'] || 'application/octet-stream' };
+  return { url: u.href, body: Buffer.concat(chunks), type: headers['content-type'] || 'application/octet-stream', modified: headers['last-modified'] };
 }
 
 const dataURI = file => 'data:' + file.type.split(';')[0] + ';base64,' + file.body.toString('base64');
@@ -390,7 +390,7 @@ async function capture(url, signal) {
     late = AbortSignal.any([signal, AbortSignal.timeout(45000)]);
     await complete({ inline, ...named }, files, aliases, extra);
     signal.throwIfAborted();
-    return { ...await resources(html, inline, entries, files, aliases), url: pageFile.url, missing: missing.size };
+    return { ...await resources(html, inline, entries, files, aliases), url: pageFile.url, modified: pageFile.modified, missing: missing.size };
   } finally {
     signal.removeEventListener('abort', close);
     await close();
