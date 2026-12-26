@@ -100,6 +100,7 @@ async function bundleWorker(entry, files) {
 const ASSET = /^(?:https?:\/\/|\.{0,2}\/)?[\w@%~+.,/-]+(?:(?<=\b(?:draco|basis)[\w-]*)\.js|\.(?:avif|gif|jpe?g|png|svg|webp|woff2?|ttf|otf|mp3|wav|ogg|m4a|flac|mp4|webm|glb|gltf|bin|hdr|exr|ktx2?|basis|drc|wasm|json|atlas|fnt|css|dat|gba|gbc|nes)(?:\.(?:gz|br))?)(?:\?[\w=&.-]*)?$/i;
 // Engines have formats of their own ("./song.krw"): a path in a folder can end in any extension, except a page's or a script's
 const OTHER = /^(?:\.{0,2}\/)?(?:[\w@%~+.,-]+\/)*(?<=\/)[\w@%~+,-][\w@%~+.,-]*\.(?!(?:[cm]?[jt]sx?|html?|php|map|md)$)(?=\w*[a-z])\w{2,8}$/i;
+const isFile = text => text?.length < 300 && (ASSET.test(text) || OTHER.test(text));
 const isJS = file => file.kind === 'script' || file.worker;
 
 // Classic scripts can use syntax forbidden in modules.
@@ -145,7 +146,7 @@ function references(file, aliases) {
     const name = constant(source), url = name !== undefined && target(name, file.url, aliases);
     if (url) found.modules.add(url);
   };
-  const text = node => { const value = constant(node); if (value?.length < 300 && (ASSET.test(value) || OTHER.test(value))) found.assets.add(value); };
+  const text = node => { const value = constant(node); if (isFile(value)) found.assets.add(value); };
   const series = (...parts) => { const names = numbered(...parts); if (names) found.series.push(names); };
   const before = node => { const path = folder(node); if (path) found.folders.add(path); };
   simple(tree, {
@@ -221,8 +222,9 @@ const pageScripts = (html, url) => [...html.matchAll(SCRIPT)]
 
 // Games load much of their code and media after a click, which a capture never sees. Follow what the code names,
 // modules first: without one of them the page stops, while a missing picture often goes unnoticed.
-async function complete({ inline, styles, media, base }, files, aliases, extra) {
-  const assets = new Map(media.map(url => [url, [url]])), scanned = new Set(), split = [], series = [];
+async function complete({ inline, styles, media, values, base }, files, aliases, extra) {
+  const named = values.filter(isFile).map(name => URL.parse(name, base)?.href).filter(Boolean);
+  const assets = new Map([...media, ...named].map(url => [url, [url]])), scanned = new Set(), split = [], series = [];
   const places = (path, file) => [...new Set([base, file.url].map(from => URL.parse(path, from)?.href).filter(Boolean))];
   const first = async urls => {
     for (const url of urls) {
@@ -436,6 +438,8 @@ async function capture(url, signal) {
         entries: urls('script[src]', 'src'),
         styles: [...doc.querySelectorAll('style')].map(e => e.textContent).concat([...doc.querySelectorAll('[style*="url("]')].map(e => e.getAttribute('style'))),
         media: [...urls('img[src], audio[src], video[src], source[src]', 'src'), ...urls('video[poster]', 'poster')],
+        // Scripts also read file names from the page: <option value="images/ring.png">, data-src="photo.jpg"
+        values: [...doc.querySelectorAll('*')].flatMap(e => [...e.attributes].filter(a => /^(?:value$|data-)/.test(a.name)).map(a => a.value)),
       };
     }, [html, pageFile.url]);
     const { base } = named, inline = pageScripts(html, base), aliases = new Map();
