@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.19</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.20</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -572,9 +572,8 @@ function clearOutput() {
   $('qr').hidden = true;
 }
 
-// Included in a saved page. Hands out the captured files wherever a script asks for one, before the browser
-// turns the address into a file: URL.
-function replay(base, files, workers) {
+// Included in a saved page and in its workers: answers their requests with the captured files, which find() gives by address.
+function intercept(base, find) {
   // The address on the original site. Scripts also build addresses from location, which is now the saved file's.
   const original = (value, from = base) => {
     let url = new URL(value, from);
@@ -588,40 +587,62 @@ function replay(base, files, workers) {
   const resolve = value => {
     try {
       const key = original(value);
-      return [key, key.replace(/\?.*/, '')].map(k => Object.hasOwn(files, k) && files[k]).find(Boolean) || value;
+      return find(key) || find(key.replace(/\?.*/, '')) || value;
     } catch { return value; }
   };
-  // import(address computed at runtime); bare names are left to the import map
-  window.packerURL = (value, from) => {
-    try { return /^(\.{0,2}\/|\w+:)/.test(value) ? original(value, from) : value; } catch { return value; }
-  };
-  if (Object.keys(workers).length) {
-    const urls = new Map();
-    window.Worker = new Proxy(Worker, {
-      construct(target, [input, options], ctor) {
-        let key;
-        try { key = original(input); } catch { /* not an address: the browser reports it */ }
-        if (!Object.hasOwn(workers, key)) return Reflect.construct(target, [input, options], ctor);
-        if (!urls.has(key)) {
-          const blob = new Blob([workers[key]], { type: 'text/javascript' });
-          urls.set(key, URL.createObjectURL(blob));
-        }
-        // Bundled workers have no imports and can run as classic blobs from file://.
-        return Reflect.construct(target, [urls.get(key), { ...options, type: 'classic' }], ctor);
-      }
-    });
-  }
-  const get = window.fetch;
-  window.fetch = (input, options) => get(input instanceof Request ? input : resolve(input), options);
+  const get = self.fetch;
+  self.fetch = (input, options) => get(input instanceof Request ? input : resolve(input), options);
   const first = target => new Proxy(target, {
     construct(target, [input, ...rest], ctor) {
       return Reflect.construct(target, input === undefined ? [] : [input instanceof Request ? input : resolve(input), ...rest], ctor);
     }
   });
-  window.Request = first(Request);
-  window.Audio = first(Audio);
+  self.Request = first(Request);
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function(method, url, ...args) { return open.call(this, method, resolve(url), ...args); };
+  return { original, resolve, first };
+}
+
+// All that a worker of a saved page starts with. The page then sends its code and the files first, before any other message:
+// from file:// a worker cannot read the address of a blob, but it can read a blob it is given.
+function workerReplay(intercept) {
+  addEventListener('message', event => {
+    event.stopImmediatePropagation();
+    const [base, code, files] = event.data, reader = new FileReaderSync;
+    // Its address is now a blob's: give it back the original one
+    Object.defineProperty(self, 'location', { value: new URL(base), configurable: true });
+    const { resolve } = intercept(base, key => Object.hasOwn(files, key) && reader.readAsText(files[key]));
+    const load = self.importScripts;
+    self.importScripts = (...urls) => load(...urls.map(resolve));
+    (0, eval)(code);
+  }, { once: true });
+}
+
+// Included in a saved page. Hands out the captured files wherever a script asks for one, before the browser
+// turns the address into a file: URL.
+function replay(intercept, base, files, workers, workerShim) {
+  const { original, resolve, first } = intercept(base, key => Object.hasOwn(files, key) && files[key]);
+  // import(address computed at runtime); bare names are left to the import map
+  window.packerURL = (value, from) => {
+    try { return /^(\.{0,2}\/|\w+:)/.test(value) ? original(value, from) : value; } catch { return value; }
+  };
+  if (Object.keys(workers).length) {
+    let start, blobs;
+    window.Worker = new Proxy(Worker, {
+      construct(target, [input, options], ctor) {
+        let key;
+        try { key = original(input); } catch { /* not an address: the browser reports it */ }
+        if (!Object.hasOwn(workers, key)) return Reflect.construct(target, [input, options], ctor);
+        start ??= URL.createObjectURL(new Blob([workerShim], { type: 'text/javascript' }));
+        blobs ??= Object.fromEntries(Object.entries(files).map(([name, data]) => [name, new Blob([data])]));
+        // Bundled workers have no imports and can run as classic blobs from file://.
+        const worker = Reflect.construct(target, [start, { ...options, type: 'classic' }], ctor);
+        target.prototype.postMessage.call(worker, [key, workers[key], blobs]);
+        return worker;
+      }
+    });
+  }
+  window.Audio = first(Audio);
   const setter = (type, name, change) => {
     const property = Object.getOwnPropertyDescriptor(type.prototype, name);
     Object.defineProperty(type.prototype, name, { ...property, set(value) { property.set.call(this, change(value)); } });
@@ -717,7 +738,7 @@ async function assemble({ html, url, files }) {
     };
   });
   // A file already written in the page is stored again only if some script could ask for it: it would spell its extension
-  const code = [...doc.scripts].filter(s => s.type !== 'importmap').map(s => s.textContent).concat(files.filter(([, , kind]) => kind === 'module' || kind === 'script').map(([, text]) => text));
+  const code = [...doc.scripts].filter(s => s.type !== 'importmap').map(s => s.textContent).concat(files.filter(([, , kind]) => kind === 'module' || kind === 'script' || kind === 'worker').map(([, text]) => text));
   const asked = key => { const [ext] = key.match(/\.\w+(?=\?|$)/) || []; return ext && code.some(text => text.includes(ext)); };
   const types = { script: 'text/javascript', style: 'text/css' };
   const dynamic = [...resources].filter(([key, { kind }]) => kind !== 'module' &&
@@ -729,8 +750,9 @@ async function assemble({ html, url, files }) {
   }
   const workers = files.filter(([, , kind]) => kind === 'worker');
   if (!dynamic.length && !workers.length && !code.some(text => text.includes('packerURL'))) return page;
-  const args = JSON.stringify([base, Object.fromEntries(dynamic), Object.fromEntries(workers)]).replace(/</g, '\\u003c');
-  return withShim(page, '(' + replay + ')(...' + args + ');');
+  const workerShim = workers.length ? '(' + workerReplay + ')(' + intercept + ')' : '';
+  const args = JSON.stringify([base, Object.fromEntries(dynamic), Object.fromEntries(workers), workerShim]).replace(/</g, '\\u003c');
+  return withShim(page, '(' + replay + ')(' + intercept + ',...' + args + ');');
 }
 
 // A claude.ai/artifact/<id> link opens the claude.ai site around the page. The page itself is served from a host

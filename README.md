@@ -42,7 +42,7 @@ Open [localhost:8361](http://localhost:8361/). To use an existing Chrome for Tes
 
 The local server accepts public HTTP and HTTPS addresses on standard ports over IPv4. It captures GET requests until the page has requested nothing for 4 seconds (30 seconds at most). If the page then shows a start button or a canvas, it clicks to start the game, up to twice, and records what loads in the next seconds. Limits: 512 resources, 128 MiB and 120 seconds. It uses a fresh browser session without your sign-in cookies.
 
-Games load still more later, so the server also reads the captured code and downloads what it names: imported modules, Web Workers, pictures in stylesheets, and media and data files whose path is written in a script, including `"data/" + name` and numbered names such as `"level" + n + ".json"`. It also downloads files named in the `value` and `data-*` attributes of the page. The saved page embeds all of it and answers the requests of its scripts from there. Paths calculated in other ways can still need the network. If a game has its own address for play, such as `…/?play`, fetch that one. The same goes for a page that only shows the game in a frame, such as those of patch.gg: fetch the address of the frame.
+Games load still more later, so the server also reads the captured code and downloads what it names: imported modules, Web Workers, pictures in stylesheets, and media and data files whose path is written in a script, including `"data/" + name` and numbered names such as `"level" + n + ".json"`. It also downloads files named in the `value` and `data-*` attributes of the page. The saved page embeds all of it and answers the requests of its scripts and Web Workers from there. Paths calculated in other ways can still need the network. If a game has its own address for play, such as `…/?play`, fetch that one. The same goes for a page that only shows the game in a frame, such as those of patch.gg: fetch the address of the frame.
 
 ## Pack a file or folder
 
@@ -83,7 +83,7 @@ HTML Packer minifies HTML with [html-minifier-terser](https://github.com/terser/
 - For folder imports, extra files are served through `fetch()` only. `url()` references in linked stylesheets are left as written; those in the page's own CSS go inside. The local URL importer can also embed captured CSS resources and replay `XMLHttpRequest` requests.
 - The URL importer does not capture iframes. When a site shows a game in an iframe, the saved file holds the site around the game but not the game.
 - Above 10 MB, the text areas show only the start of a page. Saving, packing, copying and downloading use the whole page.
-- Requests that a Web Worker makes are not answered from the capture. A game that needs its server, for an account or a shared world, does not start offline.
+- A game that needs its server, for an account or a shared world, does not start offline.
 - A saved page drops the site's content security policy, which would refuse the embedded scripts.
 
 ## Tests
