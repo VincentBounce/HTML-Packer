@@ -303,7 +303,8 @@ async function resources(html, inline, entries, files, aliases) {
     if (file.worker) result.push([url, await bundleWorker(url, files), 'worker']);
     if (file.kind === 'script') result.push([url, file.code, file.module || (file.esm && !entries.includes(url)) ? 'module' : 'script']);
     else if (file.kind === 'stylesheet') result.push([url, file.code, 'style']);
-    else if (!file.worker) result.push([url, dataURI(file), file.inCSS && !file.dynamic ? 'css' : null]);
+    // Some libraries fetch the code of their worker as text and start it from a Blob: that request needs the file too
+    else if (!file.worker || file.dynamic) result.push([url, dataURI(file), file.inCSS && !file.dynamic ? 'css' : null]);
   }
   return { files: result, html: html.replace(SCRIPT, (all, tag, code, end) => sources.has(code) ? tag + sources.get(code) + end : all) };
 }
