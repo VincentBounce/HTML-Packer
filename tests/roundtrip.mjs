@@ -144,6 +144,26 @@ for (const [i, html] of deferred.entries()) {
   console.log((ok ? 'ok  ' : 'FAIL') + ' deferred stylesheets ' + (i ? 'compacted' : 'embedded'));
   await page.close();
 }
+// scripts that a page adds with document.write must run from the captured files, in order
+const written = await toolPage.evaluate(async () => {
+  const html = await assemble({ url: 'https://example.com/',
+    html: `<!doctype html><title>written</title><script>
+      ['a.js', '/b.js?v=1'].forEach(f => document.write('<script src="' + f + '"><\\/script>'));
+      document.writeln('<script src="c.js"><\\/script>', '<script>document.title += " end"<\\/script>');</script>`,
+    files: [['https://example.com/a.js', 'document.title+=" a"', 'script'], ['https://example.com/b.js?v=1', 'document.title+=" b"', 'script'],
+      ['https://example.com/c.js', 'document.title+=" c"', 'script']] });
+  return [html, await packDeflate(await HTMLMinifier.minify(html, minifyOptions(false)))];
+});
+for (const [i, html] of written.entries()) {
+  const file = path.join(tmp, 'written' + i + '.html');
+  fs.writeFileSync(file, html);
+  const page = await ctx.newPage();
+  await page.goto(pathToFileURL(file).href, { waitUntil: 'commit' });
+  const ok = await page.waitForFunction(() => document.title === 'written a b c end', null, { timeout: 5000 }).then(() => true, () => false);
+  if (!ok) { failed++; console.log(await page.title()); }
+  console.log((ok ? 'ok  ' : 'FAIL') + ' document.write scripts ' + (i ? 'compacted' : 'embedded'));
+  await page.close();
+}
 await browser.close();
 console.table(rows);
 if (errors.length) { console.log('page errors:\n' + errors.join('\n')); failed++; }

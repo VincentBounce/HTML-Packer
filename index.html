@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.22</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.23</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -713,6 +713,10 @@ function replay(intercept, base, files, workers, workerShim) {
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
   const insert = Element.prototype.insertAdjacentHTML;
   Element.prototype.insertAdjacentHTML = function(where, html) { insert.call(this, where, markup(html)); };
+  for (const name of ['write', 'writeln']) {
+    const write = document[name];
+    document[name] = (...parts) => write.apply(document, parts.map(part => markup(part)));
+  }
 }
 
 // Skip DOM serialization when no other files were loaded.
