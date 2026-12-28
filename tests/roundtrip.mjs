@@ -124,6 +124,26 @@ for (const src of [plain, served]) {
 const runtimeOk = served !== plain && packed[0] === packed[1];
 if (!runtimeOk) failed++;
 console.log((runtimeOk ? 'ok  ' : 'FAIL') + ' claude.ai runtime removed');
+// a deferred stylesheet, once inside the page, must still apply and fire the load event that scripts wait for
+const deferred = await toolPage.evaluate(async () => {
+  const html = await assemble({ url: 'https://example.com/',
+    html: `<!doctype html><title>deferred</title>
+      <link id="print" rel="stylesheet" href="a.css" media="print" onload="this.media='all';document.title+=' print'">
+      <link rel="preload" as="style" href="b.css" onload="this.onload=null;this.rel='stylesheet';document.title+=' preload'"><p>text`,
+    files: [['https://example.com/a.css', 'p{color:rgb(1,2,3)}', 'style'], ['https://example.com/b.css', 'p{width:77px}', 'style']] });
+  return [html, await packDeflate(await HTMLMinifier.minify(html, minifyOptions(false)))];
+});
+for (const [i, html] of deferred.entries()) {
+  const file = path.join(tmp, 'deferred' + i + '.html');
+  fs.writeFileSync(file, html);
+  const page = await ctx.newPage();
+  await page.goto(pathToFileURL(file).href, { waitUntil: 'commit' });
+  const ok = await page.waitForFunction(() => /print/.test(document.title) && /preload/.test(document.title) && document.getElementById('print')?.media === 'all'
+    && getComputedStyle(document.querySelector('p')).color === 'rgb(1, 2, 3)' && getComputedStyle(document.querySelector('p')).width === '77px', null, { timeout: 5000 }).then(() => true, () => false);
+  if (!ok) failed++;
+  console.log((ok ? 'ok  ' : 'FAIL') + ' deferred stylesheets ' + (i ? 'compacted' : 'embedded'));
+  await page.close();
+}
 await browser.close();
 console.table(rows);
 if (errors.length) { console.log('page errors:\n' + errors.join('\n')); failed++; }

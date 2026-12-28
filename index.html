@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.21</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.22</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -217,6 +217,9 @@ async function inlineSrcset(srcset, take) {
   return found.join(', ') || srcset;
 }
 
+// A stylesheet that starts as a preload: its onload turns it into a real one
+const deferredStyle = 'link[rel=preload][as=style][onload][href]';
+
 // Folder and URL imports share the same HTML transformations.
 async function inlineResources(html, resolve) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -235,11 +238,12 @@ async function inlineResources(html, resolve) {
     // an inline classic script ignores defer: run it after parsing, as before
     if (s.defer && s.type !== 'module') { s.removeAttribute('defer'); doc.body.append(s); }
   }
-  for (const l of doc.querySelectorAll('link[rel~=stylesheet][href]')) {
+  for (const l of doc.querySelectorAll('link[rel~=stylesheet][href], ' + deferredStyle)) {
     const a = await take(l.getAttribute('href'));
     if (!a) continue;
     const style = doc.createElement('style');
-    if (l.media) style.media = l.media;
+    // Its id, media and onload still count: a deferred stylesheet waits for its load event, which a style fires too
+    for (const { name, value } of l.attributes) if (!/^(rel|href|as|type|title|disabled|integrity|crossorigin)$/.test(name)) style.setAttribute(name, value);
     style.textContent = a.replace(/<\/(style)/gi, '<\\/$1');
     l.replaceWith(style);
   }
@@ -721,7 +725,7 @@ async function assemble({ html, url, files }) {
   const page = await inlineResources(html, parsed => {
     doc = parsed;
     base = new URL(doc.querySelector('base[href]')?.getAttribute('href') || '', url).href;
-    doc.querySelectorAll('link[rel=modulepreload], link[rel=preload]').forEach(link => link.remove());
+    doc.querySelectorAll('link[rel=modulepreload], link[rel=preload]').forEach(link => link.matches(deferredStyle) || link.remove());
     const imports = Object.fromEntries(files.filter(([, , kind]) => kind === 'module').map(([key, code]) => [key, uri('text/javascript', code)]));
     if (Object.keys(imports).length) {
       const map = doc.createElement('script');
