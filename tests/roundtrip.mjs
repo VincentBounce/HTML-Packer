@@ -164,6 +164,39 @@ for (const [i, html] of written.entries()) {
   console.log((ok ? 'ok  ' : 'FAIL') + ' document.write scripts ' + (i ? 'compacted' : 'embedded'));
   await page.close();
 }
+// a script reads back the address of the link it adds, and shows pictures through srcset
+const named = await toolPage.evaluate(async () => {
+  const red = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"/>');
+  const html = await assemble({ url: 'https://example.com/app/',
+    html: `<!doctype html><title>named</title><p>x</p><script>
+      const add = (tag, set) => { const e = document.createElement(tag); set(e); document.body.append(e); return e; };
+      const a = add('link', e => { e.rel = 'stylesheet'; e.href = 'a.css'; });
+      const b = add('link', e => { e.setAttribute('rel', 'stylesheet'); e.setAttribute('href', '/b.css'); });
+      const s = add('script', e => e.setAttribute('src', 'c.js'));
+      const empty = document.createElement('link');
+      window.read = [a.href, a.getAttribute('href'), b.href, b.getAttribute('href'), s.src, s.getAttribute('src'), empty.href, empty.getAttribute('href')];
+      add('img', e => e.srcset = 'i.svg 1x, /j.svg 2x');
+      add('img', e => e.setAttribute('srcSet', 'i.svg'));
+      add('div', e => e.innerHTML = '<img srcset="i.svg 1x, /j.svg 2x">');</script>`,
+    files: [['https://example.com/app/a.css', 'p{color:rgb(1, 2, 3)}', 'style'], ['https://example.com/b.css', 'p{width:77px}', 'style'],
+      ['https://example.com/app/c.js', 'document.title += " c"', 'script'],
+      ['https://example.com/app/i.svg', red, 'asset'], ['https://example.com/j.svg', red, 'asset']] });
+  return [html, await packDeflate(await HTMLMinifier.minify(html, minifyOptions(false)))];
+});
+for (const [i, html] of named.entries()) {
+  const file = path.join(tmp, 'named' + i + '.html');
+  fs.writeFileSync(file, html);
+  const page = await ctx.newPage();
+  await page.goto(pathToFileURL(file).href, { waitUntil: 'commit' });
+  const ok = await page.waitForFunction(() => document.title === 'named c' && document.images.length === 3
+    && [...document.images].every(e => e.naturalWidth && !/(^|\s)[/ij]/.test(e.srcset))
+    && getComputedStyle(document.querySelector('p')).color === 'rgb(1, 2, 3)' && getComputedStyle(document.querySelector('p')).width === '77px'
+    && JSON.stringify(read) === JSON.stringify(['https://example.com/app/a.css', 'a.css', 'https://example.com/b.css', '/b.css', 'https://example.com/app/c.js', 'c.js', '', null]),
+    null, { timeout: 5000 }).then(() => true, () => false);
+  if (!ok) { failed++; console.log(await page.evaluate(() => [document.title, window.read, [...document.images].map(e => [e.naturalWidth, e.srcset.slice(0, 60)])])); }
+  console.log((ok ? 'ok  ' : 'FAIL') + ' addresses read back and srcset ' + (i ? 'compacted' : 'embedded'));
+  await page.close();
+}
 await browser.close();
 console.table(rows);
 if (errors.length) { console.log('page errors:\n' + errors.join('\n')); failed++; }

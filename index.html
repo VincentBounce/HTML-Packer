@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.23</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.24</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -651,22 +651,30 @@ function replay(intercept, base, files, workers, workerShim) {
     const property = Object.getOwnPropertyDescriptor(type.prototype, name);
     Object.defineProperty(type.prototype, name, { ...property, set(value) { property.set.call(this, change(value)); } });
   };
+  const sources = srcset => String(srcset).replace(/([^\s,]\S*[^\s,]|[^\s,])((?:\s+[^\s,]+)?\s*(?:,|$))/g, (all, url, rest) => resolve(url) + rest);
   for (const type of [HTMLImageElement, HTMLScriptElement, HTMLMediaElement, HTMLSourceElement]) setter(type, 'src', resolve);
-  // Turbopack finds the name of a script in its src, which is now its code
-  const names = new WeakMap(), getAttribute = Element.prototype.getAttribute;
-  const src = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
-  Object.defineProperty(HTMLScriptElement.prototype, 'src', { ...src, get() {
-    const name = names.get(this) ?? this.dataset.src;
-    return name === undefined ? src.get.call(this) : original(name);
-  }, set(value) { names.set(this, String(value)); src.set.call(this, value); } });
-  Element.prototype.getAttribute = function(name) {
-    return name === 'src' && this instanceof HTMLScriptElement ? names.get(this) ?? this.dataset.src ?? getAttribute.call(this, name) : getAttribute.call(this, name);
-  };
+  for (const type of [HTMLImageElement, HTMLSourceElement]) setter(type, 'srcset', sources);
   setter(HTMLLinkElement, 'href', resolve);
   setter(HTMLVideoElement, 'poster', resolve);
-  const setAttribute = Element.prototype.setAttribute;
+  // Turbopack finds the name of a script in its src, and of a stylesheet in its href, which are now their code
+  const names = new WeakMap(), { getAttribute, setAttribute } = Element.prototype;
+  const addressOf = element => element instanceof HTMLScriptElement ? 'src' : element instanceof HTMLLinkElement ? 'href' : '';
+  const nameOf = element => names.get(element) ?? element.dataset.src;
+  for (const [type, address] of [[HTMLScriptElement, 'src'], [HTMLLinkElement, 'href']]) {
+    const property = Object.getOwnPropertyDescriptor(type.prototype, address);
+    Object.defineProperty(type.prototype, address, { ...property, get() {
+      const name = nameOf(this);
+      return name === undefined ? property.get.call(this) : original(name);
+    }, set(value) { names.set(this, String(value)); property.set.call(this, value); } });
+  }
+  Element.prototype.getAttribute = function(name) {
+    return (name === addressOf(this) ? nameOf(this) : undefined) ?? getAttribute.call(this, name);
+  };
   Element.prototype.setAttribute = function(name, value) {
-    setAttribute.call(this, name, /^(src|href|poster)$/i.test(name) && !(this instanceof HTMLAnchorElement) ? resolve(value) : value);
+    const attribute = String(name).toLowerCase();
+    if (attribute === addressOf(this)) names.set(this, String(value));
+    setAttribute.call(this, name, attribute === 'srcset' ? sources(value) :
+      /^(src|href|poster)$/.test(attribute) && !(this instanceof HTMLAnchorElement) ? resolve(value) : value);
   };
   // A link to the page itself, such as "./?play", stays in the saved file
   addEventListener('click', ({ target }) => {
@@ -682,7 +690,7 @@ function replay(intercept, base, files, workers, workerShim) {
     html.replace(/(\s(?:src|poster)\s*=\s*|url\(\s*)(["']?)([^"'\s<>()]+)\2/gi, (all, before, quote, value) => {
       const found = change(value);
       return found === value ? all : before + quote + found + quote;
-    });
+    }).replace(/(\ssrcset\s*=\s*)(["'])(.*?)\2/gis, (all, before, quote, value) => before + quote + sources(value) + quote);
   setter(Element, 'innerHTML', html => markup(html));
   window.FontFace = new Proxy(FontFace, {
     construct(target, [family, source, ...rest], ctor) { return Reflect.construct(target, [family, markup(source), ...rest], ctor); }
