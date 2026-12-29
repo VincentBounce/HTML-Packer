@@ -17,6 +17,11 @@ const port = 8361;
 const hosts = new Set(['localhost', '127.0.0.1'].map(host => host + ':' + port));
 const root = new URL('../', import.meta.url);
 
+// A saved page is one string, and Chrome's strings stop at 512 MiB. Base64 makes files a third larger, so 380 MiB of
+// files fill 507 MiB of it, which leaves 5 MiB for the page and its code.
+const MAX_MIB = 380, MAX_FILES = 2048, MAX_SECONDS = 300;
+const tooBig = () => Error('Capture exceeds ' + MAX_MIB + ' MiB');
+
 async function chromePath() {
   if (process.env.CHROME_FOR_TESTING) return process.env.CHROME_FOR_TESTING;
   if (process.platform !== 'darwin') return chromium.executablePath();
@@ -62,7 +67,7 @@ async function download(url, budget, signal, optional = false, redirects = 0) {
     for await (const chunk of decoder ? response.on('error', e => decoder.destroy(e)).pipe(decoder) : response) {
       size += chunk.length;
       budget.bytes -= chunk.length;
-      if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
+      if (budget.bytes < 0) throw tooBig();
       chunks.push(chunk);
     }
   } catch (e) {
@@ -332,7 +337,7 @@ async function clickStart(page) {
 }
 
 async function capture(url, signal) {
-  const budget = { bytes: 128 * 1024 ** 2 };
+  const budget = { bytes: MAX_MIB * 1024 ** 2 };
   const pageFile = await download(url, budget, signal);
   if (!/^text\/html\b/i.test(pageFile.type)) throw Error('This URL did not return HTML');
   const html = pageFile.body.toString();
@@ -341,7 +346,7 @@ async function capture(url, signal) {
   async function load(key, kind) {
     try {
       if (!pending.has(key)) {
-        if (pending.size >= 512) throw Error('Too many files');
+        if (pending.size >= MAX_FILES) throw Error('Too many files');
         pending.set(key, download(key, budget, signal, started));
       }
       const file = await pending.get(key);
@@ -361,7 +366,7 @@ async function capture(url, signal) {
     running++;
     try {
       if (files.has(key)) return files.get(key);
-      if (files.size >= 512) throw Error('Too many files');
+      if (files.size >= MAX_FILES) throw Error('Too many files');
       const file = await download(key, budget, late, true);
       if (/^text\/html\b/i.test(file.type)) throw Error('Not a file');
       files.set(key, Object.assign(file, { kind }));
@@ -417,7 +422,7 @@ async function capture(url, signal) {
     await quiet(30000);
     await Promise.allSettled(pending.values());
     signal.throwIfAborted();
-    if (budget.bytes < 0) throw Error('Capture exceeds 128 MiB');
+    if (budget.bytes < 0) throw tooBig();
     // Start the game, then the level or the mode it proposes. A page too busy to answer keeps what it has loaded.
     started = true;
     const busy = new Promise(resolve => setTimeout(resolve, 25000));
@@ -482,7 +487,7 @@ http.createServer(async (req, res) => {
         body += chunk;
         if (body.length > 8192) return fail(413, 'URL too long');
       }
-      const result = await capture(JSON.parse(body).url, AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]));
+      const result = await capture(JSON.parse(body).url, AbortSignal.any([controller.signal, AbortSignal.timeout(MAX_SECONDS * 1000)]));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(result));
     } catch (e) { fail(400, e.message); }
