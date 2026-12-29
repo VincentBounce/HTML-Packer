@@ -197,6 +197,31 @@ for (const [i, html] of named.entries()) {
   console.log((ok ? 'ok  ' : 'FAIL') + ' addresses read back and srcset ' + (i ? 'compacted' : 'embedded'));
   await page.close();
 }
+// a worker imports a captured module whose address it computes
+const imported = await toolPage.evaluate(async () => {
+  const html = await assemble({ url: 'https://example.com/app/',
+    html: `<!doctype html><title>imported</title><script>
+      const worker = new Worker('w.js');
+      worker.onmessage = ({ data }) => document.title += ' ' + data;
+      worker.postMessage('libs/');<\/script>`.replace('<\\/', '</'),
+    files: [['https://example.com/app/w.js', `onmessage = async ({ data }) => {
+        const { name } = await import((globalThis.packerURL || (u => u))('./' + data + 'm.js', 'https://example.com/app/w.js'));
+        postMessage(name + ' ' + await (await fetch('/' + data + 'n.txt')).text());
+      };`, 'worker'],
+      ['https://example.com/app/libs/m.js', 'export const name = "module";', 'module'],
+      ['https://example.com/libs/n.txt', 'data:text/plain;base64,' + btoa('file'), 'asset']] });
+  return [html, await packDeflate(await HTMLMinifier.minify(html, minifyOptions(false)))];
+});
+for (const [i, html] of imported.entries()) {
+  const file = path.join(tmp, 'imported' + i + '.html');
+  fs.writeFileSync(file, html);
+  const page = await ctx.newPage();
+  await page.goto(pathToFileURL(file).href, { waitUntil: 'commit' });
+  const ok = await page.waitForFunction(() => document.title === 'imported module file', null, { timeout: 5000 }).then(() => true, () => false);
+  if (!ok) { failed++; console.log(await page.title()); }
+  console.log((ok ? 'ok  ' : 'FAIL') + ' worker imports ' + (i ? 'compacted' : 'embedded'));
+  await page.close();
+}
 await browser.close();
 console.table(rows);
 if (errors.length) { console.log('page errors:\n' + errors.join('\n')); failed++; }

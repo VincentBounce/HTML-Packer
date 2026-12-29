@@ -137,7 +137,7 @@ const folder = node => {
 const numbered = (before, after) => /^[\w./-]*[\w-]$/.test(before) && /^[\w-]*\.\w+$/.test(after) && ASSET.test('x' + after) && [before, after];
 
 // What a script names: modules it imports, workers it starts, files, files with a number, and the folders it adds before a file name.
-function references(file, aliases) {
+function references(file, aliases, base) {
   const found = { modules: new Set(), workers: new Set(), assets: new Set(), folders: new Set(), series: [] };
   const tree = syntax(file);
   if (!tree) return found;
@@ -162,9 +162,11 @@ function references(file, aliases) {
       if (constant(right) === undefined) before(left);
       else if (left.type === 'BinaryExpression' && left.operator === '+') series(constant(left.left), constant(right));
     },
-    NewExpression({ callee, arguments: [path, base] }) {
+    NewExpression({ callee, arguments: [path, from] }) {
       const name = constant(path);
-      if (callee.name === 'URL' && isMetaURL(base) && /\.m?js$/.test(name)) found.workers.add(URL.parse(name, file.url)?.href);
+      if (callee.name === 'URL' && isMetaURL(from) && /\.m?js$/.test(name)) found.workers.add(URL.parse(name, file.url)?.href);
+      // A worker's address is relative to the page
+      if (callee.name === 'Worker' && /\.m?js(?:\?|$)/.test(name)) found.workers.add(URL.parse(name, base)?.href);
     },
   });
   return found;
@@ -239,7 +241,7 @@ async function complete({ inline, styles, media, values, base }, files, aliases,
       cssURLs(file.body.toString(), file.url, url => { if (!/\.(?:woff2?|ttf|otf|eot)\b/i.test(url)) assets.set(url, [url]); });
       return [];
     }
-    const { modules, workers, assets: names, folders, series: numbers } = references(file, aliases);
+    const { modules, workers, assets: names, folders, series: numbers } = references(file, aliases, base);
     // A path in a script is relative to the page, or to the script itself when a bundler wrote it.
     for (const name of names) {
       const urls = places(name, file);

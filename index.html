@@ -52,7 +52,7 @@
 </head>
 <body>
 <header>
-  <h1>HTML Packer v0.6.24</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
+  <h1>HTML Packer v0.6.25</h1> <!-- the version, bumped with each release; each release commit gets the tag v<version> -->
   <span>Paste or drop an HTML file, or a whole folder: its scripts, styles and files go inside the page; then minify, deflate or Roadroller; the smallest is kept.</span>
 </header>
 <main>
@@ -615,7 +615,9 @@ function workerReplay(intercept) {
     const [base, code, files] = event.data, reader = new FileReaderSync;
     // Its address is now a blob's: give it back the original one
     Object.defineProperty(self, 'location', { value: new URL(base), configurable: true });
-    const { resolve } = intercept(base, key => Object.hasOwn(files, key) && reader.readAsText(files[key]));
+    const { original, resolve } = intercept(base, key => Object.hasOwn(files, key) && reader.readAsText(files[key]));
+    // import(address computed at runtime), as in the page
+    self.packerURL = (value, from) => { try { return resolve(original(value, from)); } catch { return value; } };
     const load = self.importScripts;
     self.importScripts = (...urls) => load(...urls.map(resolve));
     (0, eval)(code);
@@ -638,7 +640,9 @@ function replay(intercept, base, files, workers, workerShim) {
         try { key = original(input); } catch { /* not an address: the browser reports it */ }
         if (!Object.hasOwn(workers, key)) return Reflect.construct(target, [input, options], ctor);
         start ??= URL.createObjectURL(new Blob([workerShim], { type: 'text/javascript' }));
-        blobs ??= Object.fromEntries(Object.entries(files).map(([name, data]) => [name, new Blob([data])]));
+        // The import map does not reach workers: they get its modules as files
+        const { imports } = JSON.parse(document.querySelector('script[type=importmap]')?.textContent || '{}');
+        blobs ??= Object.fromEntries(Object.entries({ ...files, ...imports }).map(([name, data]) => [name, new Blob([data])]));
         // Bundled workers have no imports and can run as classic blobs from file://.
         const worker = Reflect.construct(target, [start, { ...options, type: 'classic' }], ctor);
         target.prototype.postMessage.call(worker, [key, workers[key], blobs]);
